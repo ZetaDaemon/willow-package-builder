@@ -172,6 +172,13 @@ def primitive_cast_selector(source: ResolvedType, target: ResolvedType) -> Opcod
             case TypeCategory.INTERFACE:
                 return selectors.INTERFACE_TO_STRING
 
+            case TypeCategory.STRUCT:
+                if source.declaration_path == CORE_VECTOR_PATH:
+                    return selectors.VECTOR_TO_STRING
+                if source.declaration_path == CORE_ROTATOR_PATH:
+                    return selectors.ROTATOR_TO_STRING
+                return None
+
             case _:
                 return None
 

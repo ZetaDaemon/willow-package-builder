@@ -3,6 +3,7 @@ import traceback
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, TextIO, overload
 
@@ -22,8 +23,8 @@ if TYPE_CHECKING:
 
 
 class LogPrefix(StrEnum):
-    INFO = "[INFO] "
-    WARN = "[WARN] "
+    INFO = " [INFO]"
+    WARN = " [WARN]"
     ERROR = "[ERROR]"
 
 
@@ -46,9 +47,11 @@ class Logger:
         self.log_file.open("w").close()
 
     def _log_to_file(self, message: str, prefix: LogPrefix) -> None:
+        local_now = datetime.now().astimezone()
+        timestamp = local_now.strftime("%Y-%m-%d %H:%M:%S.%f")
         with self.log_file.open("a", encoding="utf-8") as file:
             for line in message.splitlines() or [""]:
-                print(f"{prefix} {line}", file=file)
+                print(f"{timestamp}  {prefix} {line}", file=file)
 
     def _log(self, message: str, console_out: TextIO, file_prefix: LogPrefix) -> None:
         if not get_build_settings().silent_console:

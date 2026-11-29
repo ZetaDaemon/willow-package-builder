@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from time import perf_counter
 from typing import TYPE_CHECKING, cast
 
 from willow_package_builder.builder.build_component import BuildComponent
@@ -29,6 +28,7 @@ from willow_package_builder.upackage import (
     CORE_FUNCTION_PATH,
     CORE_STATE_PATH,
     RETURN_VALUE_NAME,
+    FName,
     ObjectFlags,
     ReferencePath,
     UObject,
@@ -156,14 +156,22 @@ class FunctionBuilder(BuildComponent):
         inherited: FunctionDeclaration,
         path: ReferencePath,
         base_path: ReferencePath,
+        *,
+        state_override: bool = False,
     ) -> None:
         if FunctionModifier.FINAL in inherited.modifiers:
             msg = f"{path} cannot override final function {base_path}"
             raise CompilationError(msg)
 
+        inherited_modifiers = set(inherited.modifiers) - {FunctionModifier.NATIVE}
+        override_modifiers = set(function.modifiers)
+
+        if state_override:
+            inherited_modifiers.discard(FunctionModifier.SIMULATED)
+            override_modifiers.discard(FunctionModifier.SIMULATED)
+
         if (
-            inherited.func_category != function.func_category
-            or (set(inherited.modifiers) - {FunctionModifier.NATIVE}) != set(function.modifiers)
+            inherited_modifiers != override_modifiers
             or inherited.return_type != function.return_type
             or len(inherited.parameters) != len(function.parameters)
             or any(
@@ -197,13 +205,32 @@ class FunctionBuilder(BuildComponent):
                 return self.references.function_reference(base_path)
         return ReferencePath()
 
+    def _resolve_class_function_for_state(
+        self, class_path: ReferencePath, state_path: ReferencePath, function: FunctionDeclaration
+    ) -> ReferencePath:
+        """Find the class-level function shadowed by a state function."""
+        for owner, declaration in self.context.references.iter_class_hierarchy(
+            class_path, self.context.parents
+        ):
+            for inherited in declaration.functions:
+                if inherited.name != function.name:
+                    continue
+
+                base_path = owner + inherited.name
+                self._validate_override(
+                    function, inherited, state_path + function.name, base_path, state_override=True
+                )
+                return self.references.function_reference(base_path)
+
+        return ReferencePath()
+
     def _resolve_super_state_function(
         self, class_path: ReferencePath, state_path: ReferencePath, function: FunctionDeclaration
     ) -> ReferencePath:
         state_name = state_path.name
         parent = self.context.parents[class_path]
         if parent is None:
-            return ReferencePath()
+            return self._resolve_class_function_for_state(class_path, state_path, function)
 
         for owner, declaration in self.context.references.iter_class_hierarchy(
             parent, self.context.parents
@@ -218,7 +245,11 @@ class FunctionBuilder(BuildComponent):
 
                     base_path = owner + state.name + inherited.name
                     self._validate_override(
-                        function, inherited, state_path + function.name, base_path
+                        function,
+                        inherited,
+                        state_path + function.name,
+                        base_path,
+                        state_override=True,
                     )
 
                     class_outer = self.references.class_object_reference(owner)
@@ -234,7 +265,7 @@ class FunctionBuilder(BuildComponent):
                         inherited.name, state_outer, *CORE_FUNCTION_PATH.full_split()
                     )
 
-        return ReferencePath()
+        return self._resolve_class_function_for_state(class_path, state_path, function)
 
     def _prepare_function(
         self,
@@ -284,10 +315,17 @@ class FunctionBuilder(BuildComponent):
             else self._resolve_super_state_function(class_path, owner_reference, function)
         )
 
-        if flags & FunctionFlags.NET and (
-            not isinstance(owner_payload, UClassPayload) or super_function.is_none()
+        if not super_function.is_none() and self._inherits_event_flag(
+            class_path,
+            function.name,
+            state_name=(
+                owner_reference.name if isinstance(owner_payload, UScriptStatePayload) else None
+            ),
         ):
-            msg = "Only class-level overrides of existing networked functions are supported"
+            flags |= FunctionFlags.EVENT
+
+        if flags & FunctionFlags.NET and super_function.is_none():
+            msg = "Only overrides of existing networked functions are supported"
             raise NotImplementedError(msg)
 
         scope = FunctionScope(
@@ -478,12 +516,12 @@ class FunctionBuilder(BuildComponent):
 
     def build_class_functions(self) -> None:
         info("Preparing function bodies")
-        start = perf_counter()
         prepared = self._prepare_all_functions()
-        info(f"Prepared {len(prepared)} functions in {perf_counter() - start:.3f}s")
+        info(f"Prepared {len(prepared)} functions")
 
         info(f"Validating and emitting bytecode for {len(prepared)} functions")
-        start = perf_counter()
+
+        current_class: ReferencePath | None = None
 
         for function in prepared:
             scope = function.resolver.scope
@@ -492,6 +530,10 @@ class FunctionBuilder(BuildComponent):
             if not scope.function.has_body:
                 continue
 
+            if scope.class_path != current_class:
+                current_class = scope.class_path
+                info(f"Compiling class {current_class}")
+
             with declaration_context(path, scope.function.location):
                 payload = cast("UFunctionPayload", function.function_object.payload)
                 emitter = FunctionEmitter(
@@ -499,4 +541,29 @@ class FunctionBuilder(BuildComponent):
                 )
                 payload.script = emitter.emit_body(function)
 
-        info(f"Validated and emitted bytecode in {perf_counter() - start:.3f}s")
+        info("Validated and emitted bytecode")
+
+    def _inherits_event_flag(
+        self, class_path: ReferencePath, name: FName, *, state_name: FName | None = None
+    ) -> bool:
+        for _, declaration in self.context.references.iter_class_hierarchy(
+            class_path, self.context.parents
+        ):
+            if any(
+                inherited.name == name and inherited.func_category is FunctionCategory.EVENT
+                for inherited in declaration.functions
+            ):
+                return True
+
+            if state_name is not None:
+                for state in declaration.states:
+                    if state.name != state_name:
+                        continue
+
+                    if any(
+                        inherited.name == name and inherited.func_category is FunctionCategory.EVENT
+                        for inherited in state.functions
+                    ):
+                        return True
+
+        return False

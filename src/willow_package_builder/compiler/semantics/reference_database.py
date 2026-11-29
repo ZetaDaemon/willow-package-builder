@@ -572,17 +572,23 @@ class ReferenceDatabase:
         if (
             coerce
             and expected.category is TypeCategory.STRING
-            and actual.category
-            in (
-                TypeCategory.BYTE,
-                TypeCategory.ENUM,
-                TypeCategory.INT,
-                TypeCategory.BOOL,
-                TypeCategory.FLOAT,
-                TypeCategory.OBJECT,
-                TypeCategory.CLASS,
-                TypeCategory.NAME,
-                TypeCategory.INTERFACE,
+            and (
+                actual.category
+                in (
+                    TypeCategory.BYTE,
+                    TypeCategory.ENUM,
+                    TypeCategory.INT,
+                    TypeCategory.BOOL,
+                    TypeCategory.FLOAT,
+                    TypeCategory.OBJECT,
+                    TypeCategory.CLASS,
+                    TypeCategory.NAME,
+                    TypeCategory.INTERFACE,
+                )
+                or (
+                    actual.category is TypeCategory.STRUCT
+                    and actual.declaration_path in (CORE_VECTOR_PATH, CORE_ROTATOR_PATH)
+                )
             )
         ):
             return 4

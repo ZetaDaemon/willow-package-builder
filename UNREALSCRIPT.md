@@ -70,6 +70,10 @@ named ancestor.
 Explicit state inheritance (`state A extends B`), `auto` and editable
 states, `ignores`, executable state code, and state labels remain unsupported.
 
+State functions can also override class-level functions. State overrides may
+differ in their `simulated` modifier, and compatible overrides may use either
+the `function` or `event` keyword.
+
 ## Properties, enums, and structs
 
 The property builder can emit fields of these types:
@@ -177,10 +181,10 @@ Delegate variables and qualified comparator expressions are unsupported for
 | Scripted `function` declarations with bodies | Implemented |
 | Functions returning no value | Implemented |
 | Return types `int`, `byte`, `bool`, `float`, `string`, `name`, object references, class references, dynamic arrays, and structs | Implemented |
-| Enum returns and other return types | Not yet implemented |
+| Enum returns and other return types | Implemented |
 | Local variables before executable statements | Implemented |
 | `static`, `private`, `protected`, `final`, and `simulated` function modifiers | Implemented |
-| `reliable server` | Supported for class-level overrides of existing RPCs. Multiplayer behavior remains untested |
+| `reliable server` | upported for class-level and state overrides of existing RPCs. Multiplayer behavior remains unverified. |
 | Other function modifiers | Not yet implemented for custom function declarations |
 | Scripted `event` declarations | Implemented |
 | Compiling `delegate` declarations | Not yet implemented |
@@ -213,6 +217,7 @@ Current limitations include:
 - Some optional-out combinations.
 - Delegate calls.
 - New RPC declarations and replication blocks.
+- For scripted functions, `const out` arguments must reference existing addressable storage. Computed expressions, including function results, must first be stored in a local variable. Automatic argument temporaries are not yet implemented.
 
 Calls are checked for type compatibility. Ordinary by-value parameters accept
 supported numeric conversions and compatible object and bounded class
@@ -252,6 +257,8 @@ Implemented expression forms:
 - Class-qualified integer and float literal constants using `class'SomeClass'.const.CONSTANT_NAME`.
 - Explicit casts from interfaces to objects or other interfaces.
 - Member access through interface references.
+- Explicit vector and rotator conversions to string, and their coercion
+  for supported `coerce string` operator parameters.
 
 Operator overloads and precedence come from the parsed reference declarations. An operator symbol's presence in the lexer does not guarantee that its source expression can be resolved and emitted.
 
@@ -290,10 +297,10 @@ Implemented:
   second parameter is `out T`, the output variable can use a narrower type
   when it can hold every result allowed by the filter. For example,
   `class'WillowPawn'` allows a `WillowPawn` output for `CollidingActors`.
+- `switch` / `case` / `default`.
 
 Not yet implemented:
 
-- `switch` / `case` / `default`.
 - Labels and `goto`.
 - State-control statements and state labels.
 - `assert` and other statement forms not listed above.

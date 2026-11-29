@@ -1,5 +1,4 @@
 from dataclasses import dataclass, field
-from time import perf_counter
 from typing import TYPE_CHECKING, cast
 
 from willow_package_builder.compiler.source import decode_source
@@ -628,31 +627,19 @@ class ClassLoader:
             if not class_names:
                 continue
 
-            reference_only = config.directory not in self.build_packages
-            category = "reference package" if reference_only else "package"
-            info(f"Loading declarations for {category} {config.name}")
-
-            start = perf_counter()
-            count = 0
-
             for key in sorted(class_names):
-                if self._load_class_declaration(key) is not None:
-                    count += 1
+                self._load_class_declaration(key)
 
-            elapsed = perf_counter() - start
-            info(f"Loaded {count} class declarations from {config.name} in {elapsed:.3f}s")
+            info(f"Loaded class declarations from {config.name}")
 
     def resolve_dimensions(self, class_order: Iterable[ReferencePath]) -> None:
         """Resolve named dimensions after all declarations are registered."""
-        info("Resolving named array dimensions")
-        start = perf_counter()
-
         for key in class_order:
             self._resolve_declaration_dimensions(
                 key, self.references.classes[key], self.sources[key].config
             )
 
-        info(f"Resolved named array dimensions in {perf_counter() - start:.3f}s")
+        info("Resolved named array dimensions")
 
     def source_path(self, class_path: ReferencePath) -> Path:
         """Return the source file indexed for a class."""

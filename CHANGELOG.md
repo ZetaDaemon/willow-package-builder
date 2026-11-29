@@ -1,4 +1,29 @@
 # Changelog
+## [0.12]
+### Additions
+- Support vector and rotator conversions to string, including coercion
+  for concatenation operators.
+- Allow state functions to override existing class-level functions,
+  including existing server RPCs. Multiplayer behavior remains unverified.
+
+### Changes
+- Add local timestamps with microsecond precision to log-file entries.
+- Log each class when validating and emitting its function bytecode.
+- Simplify build progress messages and remove individual phase durations.
+- No longer logs each object being built.
+
+### Fixes
+- Permit state overrides to differ in their `simulated` modifier.
+- Accept overrides using `function` or `event` regardless of the inherited
+  declaration's keyword.
+- Reject computed `const out` arguments to scripted functions instead of
+  emitting potentially crashing bytecode. Store the result in a local
+  variable before passing it by reference.
+- Include the YAML file, document, and property in errors encountered while
+  resolving supplied property defaults.
+- Separate YAML file paths from following punctuation in updated diagnostics
+  so editors can recognize the file link.
+
 ## [0.11]
 ### Additions
 - Support `switch`, `case`, and `default`, including fallthrough and `break`.

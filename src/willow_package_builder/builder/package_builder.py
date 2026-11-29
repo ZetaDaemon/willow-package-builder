@@ -1,5 +1,4 @@
 from dataclasses import dataclass, field
-from time import perf_counter
 from typing import TYPE_CHECKING
 
 from willow_package_builder.builder.defaults_builder import DefaultsBuilder
@@ -113,14 +112,9 @@ class PackageBuilder:
 
     def _compile_classes(self) -> None:
         """Create class definitions, CDOs, fields, and function bytecode exports."""
-        info("Preparing class exports")
-        start = perf_counter()
-
-        reservation_start = perf_counter()
         self.class_builder.reserve_classes()
-        info(f"Reserved class exports in {perf_counter() - reservation_start:.3f}s")
+        info("Reserved class exports")
 
-        info("Linking class exports")
         self.class_builder.link_classes()
         self.struct_builder.reserve_structs()
         self.struct_builder.link_structs()
@@ -130,25 +124,21 @@ class PackageBuilder:
         self.class_builder.build_class_fields()
         self.class_builder.build_class_states()
 
-        info(f"Prepared class exports in {perf_counter() - start:.3f}s")
+        info("Prepared class exports")
         self.functions.build_class_functions()
 
     def build(self) -> Package:
         info(f"Preparing package {self.config.name}")
         class_names = tuple(self.context.loader.class_names(self.config.name))
         if class_names:
-            info("Building class defaults")
-            start = perf_counter()
             self._prepare_class_defaults(class_names)
-            info(f"Built class defaults in {perf_counter() - start:.3f}s")
+            info("Built class defaults")
 
-            info("Preparing default subobjects")
-            start = perf_counter()
             templates_by_class = {
                 class_path: self.defaults.prepare_default_objects(class_path)
                 for class_path in class_names
             }
-            info(f"Prepared default subobjects in {perf_counter() - start:.3f}s")
+            info("Prepared default subobjects")
 
             info("Compiling classes")
             self._compile_classes()
@@ -173,15 +163,12 @@ class PackageBuilder:
 
         self._prepare_class_defaults(declaration.class_name for declaration in declarations)
 
-        info("Constructing objects")
-        start = perf_counter()
-
         self.object_builder.construct_objects()
         self.object_builder.link_archetypes()
         self.object_builder.validate_archetype_cycles()
         self.object_builder.build_all_properties()
         self.object_builder.prepare_handlers()
 
-        info(f"Constructed objects in {perf_counter() - start:.3f}s")
+        info("Constructed objects")
 
         return self.package

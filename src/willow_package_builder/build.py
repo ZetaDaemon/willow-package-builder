@@ -1,8 +1,7 @@
 import json
-from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
-from time import perf_counter
+from typing import TYPE_CHECKING
 
 from willow_package_builder.build_fingerprints import (
     builder_code_fingerprint,
@@ -23,6 +22,9 @@ from .builder.build_context import BuildContext
 from .builder.package_builder import PackageBuilder
 from .logging import CompilationError, Logger, WarningAction, WarningCode, info
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
 __all__ = ["build_package"]
 
 
@@ -38,13 +40,8 @@ def prepare_build(target_directory: Path, reference_paths: tuple[Path, ...] = ()
 
     context = BuildContext(packages, build_packages, references, loader)
 
-    info("Resolving class hierarchy")
-    start = perf_counter()
     context.refresh_class_hierarchy()
-    info(
-        f"Resolved hierarchy for {len(context.class_order)} classes "
-        f"in {perf_counter() - start:.3f}s"
-    )
+    info(f"Resolved hierarchy for {len(context.class_order)} classes")
 
     loader.resolve_dimensions(context.class_order)
 
@@ -108,7 +105,7 @@ def build_package(
                     previous_fingerprint = None
 
                 if previous_fingerprint == fingerprint:
-                    info(f"Skipping {config.name}; package is up to date")
+                    info(f"Skipping {config.name}, package is up to date")
                     outputs.append(output_path)
                     continue
 

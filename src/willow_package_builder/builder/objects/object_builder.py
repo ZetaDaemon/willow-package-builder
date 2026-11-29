@@ -303,7 +303,7 @@ class ObjectBuilder(BuildComponent):
     def _build_properties(
         self, definition: ObjectDefinition, visible_packages: set[FName]
     ) -> dict[FName, Value]:
-        context = f"{definition.source}, document {definition.document}"
+        context = f"{definition.source} , document {definition.document}"
         class_path, _ = self.context.references.resolve_class(
             definition.class_name, self.config.name, visible_packages
         )
@@ -317,13 +317,16 @@ class ObjectBuilder(BuildComponent):
 
         defaults: dict[FName, Value] = {}
 
-        # Obtain defaults only for supplied scalar struct properties.
         for supplied_name in properties:
-            member = self.context.references.resolve_variable(
-                class_path, supplied_name, self.context.parents
-            )
-            var_declaration = member.declaration
-            resolved = self.values.resolve_field_type(var_declaration, member.owner_class)
+            try:
+                member = self.context.references.resolve_variable(
+                    class_path, supplied_name, self.context.parents
+                )
+                var_declaration = member.declaration
+                resolved = self.values.resolve_field_type(var_declaration, member.owner_class)
+            except CompilationError as error:
+                msg = f"{context}, property {supplied_name}: {error}"
+                raise ValueBuildError(msg) from error
 
             if resolved.category is TypeCategory.STRUCT:
                 name = var_declaration.name
@@ -357,7 +360,7 @@ class ObjectBuilder(BuildComponent):
             if resolved_type is None or name not in definition.properties:
                 continue
 
-            context = f"{definition.source}, document {definition.document}, extra field {name}"
+            context = f"{definition.source} , document {definition.document}, extra field {name}"
             result[name] = values.build_value(context, definition.properties[name], resolved_type)
 
         return result
@@ -401,7 +404,6 @@ class ObjectBuilder(BuildComponent):
                     if get_build_settings().log_objects and isinstance(
                         definition.outer, FolderDefinition
                     ):
-                        info(f"Building object {self.package.format_object(obj)}")
                         info(f"Building object {self.package.format_object(obj)}")
 
                     payload.properties = self._build_properties(definition, visible)
@@ -547,7 +549,7 @@ class ObjectBuilder(BuildComponent):
             if definition.archetype is None:
                 continue
 
-            context = f"{definition.source}, document {definition.document}"
+            context = f"{definition.source} , document {definition.document}"
             annotation, path = parse_reference_text(
                 context,
                 definition.archetype,
@@ -859,7 +861,7 @@ class ObjectBuilder(BuildComponent):
             known_archetype_properties=known,
             yaml_root=definition.yaml_root,
         )
-        context = f"{definition.source}, document {definition.document}, property {name}"
+        context = f"{definition.source} , document {definition.document}, property {name}"
 
         payload.properties[name] = values.build_field_value(
             context, variable, value, resolved, existing

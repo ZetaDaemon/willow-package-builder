@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from time import perf_counter
 from typing import TYPE_CHECKING
 
 from willow_package_builder.builder.build_component import BuildComponent
@@ -109,21 +108,14 @@ class ClassBuilder(BuildComponent):
         package_name = self.config.name
         class_order = self.context.class_order
 
-        info(f"Selecting classes for {package_name} from {len(class_order)} declarations")
-        start = perf_counter()
         package_classes = [path for path in class_order if path.get_outer().name == package_name]
-        info(
-            f"Selected {len(package_classes)} classes for {package_name} "
-            f"in {perf_counter() - start:.3f}s"
-        )
+        info(f"Selected {len(package_classes)} classes for {package_name}")
 
         for class_path in package_classes:
             if class_path.get_outer().name != package_name:
                 continue
 
             declaration = self.context.references.classes[class_path]
-
-            info(f"Reserving class exports for {class_path}")
             class_object = UObject(declaration.name, ObjectFlags.CLASS_EXPORT)
             self.package.add_export(class_object)
 

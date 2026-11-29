@@ -173,7 +173,7 @@ wheels = [
 
 [[package]]
 name = "willow-package-builder"
-version = "0.9"
+version = "0.11"
 source = { editable = "." }
 dependencies = [
     { name = "pillow" },

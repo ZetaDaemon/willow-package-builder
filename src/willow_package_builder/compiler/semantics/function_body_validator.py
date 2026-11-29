@@ -584,6 +584,8 @@ class FunctionBodyValidator:
             if ParameterModifier.OUT in parameter.modifiers:
                 if ParameterModifier.CONST not in parameter.modifiers:
                     self.require_writable(argument)
+                elif FunctionModifier.NATIVE not in function.modifiers:
+                    self.require_addressable(argument)
 
                 accepts_filtered_output = (
                     index == 1
@@ -719,3 +721,26 @@ class FunctionBodyValidator:
 
         for child in statement.statements:
             self.validate_statement(child, return_type)
+
+    def require_addressable(self, expression: Expression) -> None:
+        """Require existing storage without checking write permissions."""
+        match expression:
+            case IdentifierExpression() | DefaultPropertyExpression():
+                return
+
+            case MemberExpression():
+                self.resolver.resolve_member(expression)
+                if self.resolver.type_of(expression.object).category is TypeCategory.STRUCT:
+                    self.require_addressable(expression.object)
+                return
+
+            case IndexExpression():
+                self.require_addressable(expression.array)
+                return
+
+            case _:
+                msg = (
+                    "A const out argument to a scripted function must reference "
+                    "a variable; store the expression in a local first"
+                )
+                raise CompilationError(msg)
