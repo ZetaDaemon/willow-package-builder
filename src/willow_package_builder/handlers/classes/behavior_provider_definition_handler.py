@@ -1,4 +1,3 @@
-# pyright: reportTypedDictNotRequiredAccess=false
 import struct
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Required, TypedDict, cast, override
 
@@ -8,7 +7,7 @@ from willow_package_builder.handlers.classes.class_handler import (
     ClassHandler,
     field_validation_error,
 )
-from willow_package_builder.logging import ObjectDefinitionError
+from willow_package_builder.logging import ObjectDefinitionError, error_context
 from willow_package_builder.payloads.instance_payload import ObjectInstancePayload
 from willow_package_builder.upackage import CORE_OBJECT_PATH, FName, ReferencePath, UObject
 
@@ -197,20 +196,17 @@ class BehaviorProviderDefinitionFields(Protocol):
     BehaviorSequences: list[BehaviorSequenceData]
 
 
-def validate_value(value: object, annotation: object, path: str) -> None:
+def validate_value(value: object, annotation: object) -> None:
     """Validate a raw YAML value against a supplied type annotation."""
-    error = field_validation_error(value, annotation, path)
+    error = field_validation_error(value, annotation)
     if error is not None:
-        raise ObjectDefinitionError(error)
+        raise error
 
 
-def validate_variable(variable: BehaviorVariableData, path: str) -> object:
+def validate_variable(variable: BehaviorVariableData) -> object:
     """Validate a YAML variable and return its value with defaults applied."""
-    variable_type = EBehaviorVariableType(
-        Keyword(variable["Type"])  # pyright: ignore[reportArgumentType]
-    )
+    variable_type = EBehaviorVariableType(Keyword(variable["Type"]))  # ty: ignore[invalid-argument-type]
     value = variable.get("Value")
-    value_path = f"{path}.Value"
 
     empty_link = {"ArrayIndexAndLength": 0}
     zero_vector = {"X": 0.0, "Y": 0.0, "Z": 0.0}
@@ -293,13 +289,15 @@ def validate_variable(variable: BehaviorVariableData, path: str) -> object:
             annotation, default = type(None), None
 
         case _:
-            msg = f"{path}.Type: unsupported variable type {variable_type.text}"
-            raise ObjectDefinitionError(msg)
+            with error_context(field="Type"):
+                msg = f"Unsupported variable type {variable_type.text}"
+                raise ObjectDefinitionError(msg)
 
     if value is None:
         value = default
 
-    validate_value(value, annotation, value_path)
+    with error_context(field="Value"):
+        validate_value(value, annotation)
 
     if isinstance(default, dict):
         defaults = cast("dict[str, object]", default)
@@ -325,12 +323,12 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
     HANDLED_PROPERTIES: ClassVar[frozenset[FName]] = frozenset({BEHAVIOR_SEQUENCES_FIELD})
 
     _variables: list[BehaviorVariableData]
-    _variable_paths: list[str]
+    _variable_indices: list[tuple[int, int]]
 
     def __init__(self, definition: ObjectDefinition, state: PackageBuildState) -> None:
         super().__init__(definition, state)
         self._variables = []
-        self._variable_paths = []
+        self._variable_indices = []
 
     @override
     def build_properties(self, obj: UObject) -> None:
@@ -341,20 +339,23 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
         self.validate_field(BEHAVIOR_SEQUENCES_FIELD)
 
         for sequence_index, sequence in enumerate(self.reference.BehaviorSequences):
-            rows = sequence.get("VariableData", [])
-            sequence_path = f"BehaviorSequences[{sequence_index}].VariableData"
+            with (
+                error_context(field="BehaviorSequences", index=sequence_index),
+                error_context(field="VariableData"),
+            ):
+                rows = sequence.get("VariableData", [])
 
-            if not isinstance(rows, list):
-                msg = f"{sequence_path}: expected a list"
-                raise ObjectDefinitionError(msg)
+                if not isinstance(rows, list):
+                    msg = f"Expected: list; received: {type(rows).__name__}"
+                    raise ObjectDefinitionError(msg)
 
-            for variable_index, row in enumerate(rows):
-                path = f"{sequence_path}[{variable_index}]"
-                native_row = row.copy()
-                native_row["Value"] = validate_variable(row, path)
-                self._variables.append(native_row)
-                self._variable_paths.append(path)
-                row.pop("Value", None)
+                for variable_index, row in enumerate(rows):
+                    with error_context(index=variable_index):
+                        native_row = row.copy()
+                        native_row["Value"] = validate_variable(row)
+                        self._variables.append(native_row)
+                        self._variable_indices.append((sequence_index, variable_index))
+                        row.pop("Value", None)
 
         self.build_property(BEHAVIOR_SEQUENCES_FIELD)
 
@@ -368,17 +369,25 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
         self, obj: UObject, payload: ObjectInstancePayload, context: SerializationContext
     ) -> bytes:
         properties = super().serialize(obj, payload, context)
-        variables = b"".join(
-            self._serialize_variable(variable, index, context, self._variable_paths[index])
-            for index, variable in enumerate(self._variables)
-        )
-        return properties + variables
+        variables: list[bytes] = []
+
+        for variable, (sequence_index, variable_index) in zip(
+            self._variables, self._variable_indices, strict=True
+        ):
+            with (
+                error_context(field="BehaviorSequences", index=sequence_index),
+                error_context(field="VariableData", index=variable_index),
+                error_context(field="Value"),
+            ):
+                variables.append(self._serialize_variable(variable, context))
+
+        return properties + b"".join(variables)
 
     def _serialize_variable(
-        self, variable: BehaviorVariableData, index: int, context: SerializationContext, path: str
+        self, variable: BehaviorVariableData, context: SerializationContext
     ) -> bytes:
         variable_type = EBehaviorVariableType(
-            Keyword(variable["Type"])  # pyright: ignore[reportArgumentType]
+            Keyword(variable["Type"])  # ty: ignore[invalid-argument-type]
         )
         value = variable["Value"]
 
@@ -408,7 +417,7 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
                     return NULL_OBJECT_INDEX
                 value = cast("str", value)
 
-                value = self.resolve_object_reference(f"{path}.Value", value, CORE_OBJECT_PATH)
+                value = self.resolve_object_reference(value, CORE_OBJECT_PATH)
 
                 return value.serialize(context.package)
 
@@ -421,16 +430,15 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
                 initdef = attribute["Value"]["InitializationDefinition"]
                 scale = attribute["Value"]["BaseValueScaleConstant"]
 
-                attr = self.resolve_object_reference(
-                    f"{path}.Value.Value.BaseValueAttribute",
-                    attr,
-                    ReferencePath("Engine.AttributeDefinition"),
-                )
-                initdef = self.resolve_object_reference(
-                    f"{path}.Value.Value.InitializationDefinition",
-                    initdef,
-                    ReferencePath("Engine.AttributeInitializationDefinition"),
-                )
+                with error_context(field="Value"):
+                    with error_context(field="BaseValueAttribute"):
+                        attr = self.resolve_object_reference(
+                            attr, ReferencePath("Engine.AttributeDefinition")
+                        )
+                    with error_context(field="InitializationDefinition"):
+                        initdef = self.resolve_object_reference(
+                            initdef, ReferencePath("Engine.AttributeInitializationDefinition")
+                        )
 
                 return struct.pack(
                     "<if4s4sf",
@@ -452,7 +460,7 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
                 direction_vect = cast("BVDirectionVectorData", value)
 
                 rel_dir = direction_vect["Direction"]
-                rel_dir = EDirectionRelativeToParent(Keyword(rel_dir))  # pyright: ignore[reportArgumentType]
+                rel_dir = EDirectionRelativeToParent(Keyword(rel_dir))  # ty: ignore[invalid-argument-type]
                 rel_dir = FName(rel_dir.text)
                 parent = direction_vect["ParentVariable"]["ArrayIndexAndLength"]
                 default_dir = direction_vect["DefaultDirection"]
@@ -521,17 +529,12 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
 
                 con_var = flag["ContextVariable"]["ArrayIndexAndLength"]
                 flag_def = flag["FlagDef"]
-                flag_def = self.resolve_object_reference(
-                    f"{path}.Value.FlagDef",
-                    flag_def,
-                    ReferencePath("GearboxFramework.FlagDefinition"),
-                )
-
+                with error_context(field="FlagDef"):
+                    flag_def = self.resolve_object_reference(
+                        flag_def, ReferencePath("GearboxFramework.FlagDefinition")
+                    )
                 return struct.pack("<i4s", con_var, flag_def.serialize(context.package))
 
             case _:
-                msg = (
-                    f"Variable {index}: serialization for {variable_type.text} "
-                    "with this value is unsupported"
-                )
+                msg = f"Serialization for {variable_type.text} with this value is unsupported"
                 raise ObjectDefinitionError(msg)

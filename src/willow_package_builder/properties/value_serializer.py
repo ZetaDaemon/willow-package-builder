@@ -6,6 +6,7 @@ from willow_package_builder.builder.struct_layout import requires_binary_struct
 from willow_package_builder.compiler.semantics.intrinsics import IntrinsicDefinition
 from willow_package_builder.compiler.semantics.types import ResolvedType, TypeCategory
 from willow_package_builder.compiler.syntax.modifiers import VariableModifier
+from willow_package_builder.logging import ValueBuildError, error_context
 from willow_package_builder.package_config import collect_visible_packages
 from willow_package_builder.properties.object_references import import_external_object
 from willow_package_builder.properties.property_tags import PropertyTag
@@ -28,7 +29,10 @@ from .values import (
 
 if TYPE_CHECKING:
     from willow_package_builder.builder.build_context import BuildContext
-    from willow_package_builder.compiler.syntax.declarations import VariableDeclaration
+    from willow_package_builder.compiler.syntax.declarations import (
+        StructDeclaration,
+        VariableDeclaration,
+    )
     from willow_package_builder.upackage import Package
 
 from willow_package_builder.upackage import (
@@ -119,7 +123,11 @@ class ValueSerializer:
             )
             raise ValueError(msg)
 
-        return b"".join(self.serialize_value(element, resolved_type) for element in value.elements)
+        data: list[bytes] = []
+        for index, element in enumerate(value.elements):
+            with error_context(index=index):
+                data.append(self.serialize_value(element, resolved_type))
+        return b"".join(data)
 
     def resolve_field_type(
         self, definition: VariableDeclaration, owner_class: ReferencePath
@@ -204,10 +212,44 @@ class ValueSerializer:
             )
             raise ValueError(msg)
 
-        return b"".join(
-            self.serialize_property(name, element, resolved_type, index)
-            for index, element in enumerate(value.elements)
-        )
+        data: list[bytes] = []
+        for index, element in enumerate(value.elements):
+            with error_context(index=index):
+                data.append(self.serialize_property(name, element, resolved_type, index))
+        return b"".join(data)
+
+    def _serialize_binary_struct(
+        self, value: StructValue, hierarchy: list[tuple[ReferencePath, StructDeclaration]]
+    ) -> bytes:
+        if len(hierarchy) != 1:
+            msg = "Inherited binary struct serialization is not implemented"
+            raise NotImplementedError(msg)
+
+        declaration = hierarchy[0][1]
+        data: list[bytes] = []
+
+        for definition in declaration.variables:
+            name = definition.name
+
+            with error_context(field=str(name)):
+                if any(
+                    modifier in (VariableModifier.NATIVE, VariableModifier.TRANSIENT)
+                    for modifier in definition.modifiers
+                ):
+                    msg = "Binary field layout is not implemented"
+                    raise NotImplementedError(msg)
+
+                if name not in value.values:
+                    msg = f"Binary struct {value.struct_path} is missing field {name}"
+                    raise ValueError(msg)
+
+                owner_class = hierarchy[0][0]
+                resolved = self.resolve_field_type(definition, owner_class)
+                data.append(
+                    self.serialize_binary_field(name, value.values[name], definition, resolved)
+                )
+
+        return b"".join(data)
 
     def serialize_struct(self, value: StructValue) -> bytes:
         path = value.struct_path
@@ -226,35 +268,7 @@ class ValueSerializer:
             binary |= requires_binary_struct(declaration, self.package.flags)
 
         if binary:
-            if len(hierarchy) != 1:
-                msg = "Inherited binary struct serialization is not implemented"
-                raise NotImplementedError(msg)
-
-            declaration = hierarchy[0][1]
-            data: list[bytes] = []
-
-            for definition in declaration.variables:
-                if any(
-                    modifier in (VariableModifier.NATIVE, VariableModifier.TRANSIENT)
-                    for modifier in definition.modifiers
-                ):
-                    msg = f"Binary field layout is not implemented: {path}.{definition.name}"
-                    raise NotImplementedError(msg)
-
-                name = definition.name
-
-                if name not in value.values:
-                    msg = f"Binary struct {path} is missing field {name}"
-                    raise ValueError(msg)
-
-                owner_class = hierarchy[0][0]
-                resolved = self.resolve_field_type(definition, owner_class)
-
-                data.append(
-                    self.serialize_binary_field(name, value.values[name], definition, resolved)
-                )
-
-            return b"".join(data)
+            return self._serialize_binary_struct(value, hierarchy)
 
         return self.serialize_struct_fields(path, value.values)
 
@@ -367,10 +381,13 @@ class ValueSerializer:
 
             case ArrayValue(elements=elements):
                 element_type = resolved_type.arguments[0]
+                data = [struct.pack("<i", len(elements))]
 
-                return struct.pack("<i", len(elements)) + b"".join(
-                    self.serialize_value(element, element_type) for element in elements
-                )
+                for index, element in enumerate(elements):
+                    with error_context(index=index):
+                        data.append(self.serialize_value(element, element_type))
+
+                return b"".join(data)
 
             case StructValue():
                 return self.serialize_struct(value)
@@ -390,18 +407,21 @@ class ValueSerializer:
         data: list[bytes] = []
 
         for name, value in values.items():
-            member = self.context.references.resolve_variable(
-                class_path, name, self.context.parents
-            )
-            resolved = self.resolve_field_type(member.declaration, member.owner_class)
+            with error_context(field=str(name)):
+                member = self.context.references.resolve_variable(
+                    class_path, name, self.context.parents
+                )
+                resolved = self.resolve_field_type(member.declaration, member.owner_class)
 
-            if VariableModifier.ATTRIBUTE in member.declaration.modifiers:
-                tag = ATTRIBUTE_PROPERTY_TAGS[resolved.category]
-                base_name = FName(f"{member.declaration.name}{ATTRIBUTE_BASE_VALUE_SUFFIX}")
-                data.append(self.serialize_property(name, value, resolved, property_tag=tag))
-                data.append(self.serialize_property(base_name, value, resolved, property_tag=tag))
-            else:
-                data.append(self.serialize_field(name, value, member.declaration, resolved))
+                if VariableModifier.ATTRIBUTE in member.declaration.modifiers:
+                    tag = ATTRIBUTE_PROPERTY_TAGS[resolved.category]
+                    base_name = FName(f"{member.declaration.name}{ATTRIBUTE_BASE_VALUE_SUFFIX}")
+                    data.append(self.serialize_property(name, value, resolved, property_tag=tag))
+                    data.append(
+                        self.serialize_property(base_name, value, resolved, property_tag=tag)
+                    )
+                else:
+                    data.append(self.serialize_field(name, value, member.declaration, resolved))
 
         return b"".join(data) + NONE_NAME.serialize(self.package)
 
@@ -415,12 +435,12 @@ class ValueSerializer:
         data: list[bytes] = []
 
         for name, value in values.items():
-            member = self.context.references.resolve_struct_variable(
-                struct_path, name, self.context.parents, visible
-            )
-            resolved = self.resolve_field_type(member.declaration, member.owner_class)
-
-            data.append(self.serialize_field(name, value, member.declaration, resolved))
+            with error_context(field=str(name)):
+                member = self.context.references.resolve_struct_variable(
+                    struct_path, name, self.context.parents, visible
+                )
+                resolved = self.resolve_field_type(member.declaration, member.owner_class)
+                data.append(self.serialize_field(name, value, member.declaration, resolved))
 
         return b"".join(data) + NONE_NAME.serialize(self.package)
 
@@ -433,11 +453,11 @@ class ValueSerializer:
             annotation, expected_class, self.context.parents
         ):
             msg = f"Reference annotation {annotation} does not extend {expected_class}"
-            raise ValueError(msg)
+            raise ValueBuildError(msg)
 
         if not self.context.references.is_subclass(actual_class, annotation, self.context.parents):
             msg = (
                 f"Reference {value.path} has class {actual_class}, "
                 f"which does not extend annotation {annotation}"
             )
-            raise ValueError(msg)
+            raise ValueBuildError(msg)

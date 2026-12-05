@@ -14,12 +14,7 @@ from willow_package_builder.compiler.syntax.modifiers import (
 from willow_package_builder.compiler.syntax.parser.token_parser import TokenParser
 from willow_package_builder.compiler.syntax.punctuation import Punctuation
 from willow_package_builder.games import get_game
-from willow_package_builder.logging import (
-    CompilationError,
-    SourceLocation,
-    declaration_context,
-    info,
-)
+from willow_package_builder.logging import CompilationError, SourceLocation, error_context, info
 from willow_package_builder.package_config import collect_visible_packages
 from willow_package_builder.payloads.class_payload import (
     ClassFlags,
@@ -116,10 +111,17 @@ class ClassBuilder(BuildComponent):
                 continue
 
             declaration = self.context.references.classes[class_path]
-            class_object = UObject(declaration.name, ObjectFlags.CLASS_EXPORT)
+            class_object = UObject(
+                declaration.name,
+                ObjectFlags.CLASS_EXPORT,
+                source=self.context.loader.source_path(class_path),
+                source_location=declaration.location,
+            )
             self.package.add_export(class_object)
 
             default_object = self.objects.construct_cdo(class_path, class_object)
+            default_object.source = class_object.source
+            default_object.source_location = class_object.source_location
 
             self.classes[class_path] = ClassExport(declaration, class_object, default_object)
 
@@ -262,47 +264,52 @@ class ClassBuilder(BuildComponent):
 
         interfaces: list[ReferencePath] = []
 
-        for modifier in modifiers:
-            if modifier.name is not ClassModifierName.IMPLEMENTS:
-                continue
+        with (
+            error_context(
+                source=self.context.loader.source_path(class_path),
+                location=self.context.references.classes[class_path].location,
+            ),
+            error_context(label=f"Class {class_path}"),
+        ):
+            for modifier in modifiers:
+                if modifier.name is not ClassModifierName.IMPLEMENTS:
+                    continue
 
-            arguments = modifier.arguments
-            if not arguments:
-                msg = f"{class_path}: implements expects at least one interface"
-                raise CompilationError(msg)
-
-            last = arguments[-1]
-            eof = Token(TokenCategory.EOF, "", last.line, last.column + len(last))
-            parser = TokenParser([*arguments, eof])
-
-            while True:
-                name_token = parser.peek()
-                name = parser.parse_qualified_name()
-                path, _declaration = self.context.references.resolve_class(
-                    name, package_name, visible
-                )
-
-                if not self.context.references.is_subclass(
-                    path, CORE_INTERFACE_PATH, self.context.parents
-                ):
-                    msg = f"{path} is not an interface"
-                    raise CompilationError(
-                        msg,
-                        location=SourceLocation(name_token.line, name_token.column),
-                        context=str(self.context.loader.source_path(class_path)),
-                    )
-
-                if path in interfaces:
-                    msg = f"{class_path}: Interface {path} is listed more than once"
+                arguments = modifier.arguments
+                if not arguments:
+                    msg = f"{class_path}: implements expects at least one interface"
                     raise CompilationError(msg)
 
-                interfaces.append(path)
-                if not parser.match(Punctuation.COMMA):
-                    break
+                last = arguments[-1]
+                eof = Token(TokenCategory.EOF, "", last.line, last.column + len(last))
+                parser = TokenParser([*arguments, eof])
 
-            if parser.peek().category is not TokenCategory.EOF:
-                msg = f"{class_path}: Expected a comma in implements(...)"
-                raise CompilationError(msg)
+                while True:
+                    name_token = parser.peek()
+                    with error_context(location=SourceLocation(name_token.line, name_token.column)):
+                        name = parser.parse_qualified_name()
+                        path, _declaration = self.context.references.resolve_class(
+                            name, package_name, visible
+                        )
+
+                        if not self.context.references.is_subclass(
+                            path, CORE_INTERFACE_PATH, self.context.parents
+                        ):
+                            msg = f"{path} is not an interface"
+                            raise CompilationError(msg)
+
+                        if path in interfaces:
+                            msg = f"Interface {path} is listed more than once"
+                            raise CompilationError(msg)
+
+                        interfaces.append(path)
+
+                    if not parser.match(Punctuation.COMMA):
+                        break
+
+                if parser.peek().category is not TokenCategory.EOF:
+                    msg = "Expected a comma in implements(...)"
+                    raise CompilationError(msg)
 
         return interfaces
 
@@ -388,115 +395,117 @@ class ClassBuilder(BuildComponent):
         }
 
         for class_path, exports in self.classes.items():
-            parent = self.context.parents[class_path]
-
-            if parent is None:
-                msg = "Building root classes is not supported yet"
-                raise NotImplementedError(msg)
-
-            flags = ClassFlags.COMPILED | ClassFlags.PARSED
-            flags |= self._resolve_inherited_modifier_flags(class_path)
-
-            if exports.declaration.is_interface:
-                flags |= ClassFlags.INTERFACE | ClassFlags.ABSTRACT
-
-            config_name = self._resolve_config_name(class_path)
-            if config_name == NONE_NAME and any(
-                VariableModifier.CONFIG in variable.modifiers
-                or VariableModifier.GLOBAL_CONFIG in variable.modifiers
-                for variable in exports.declaration.variables
+            with error_context(
+                source=self.context.loader.source_path(class_path),
+                location=exports.declaration.location,
             ):
-                msg = (
-                    f"Class {class_path} needs a config name for config or globalconfig properties"
-                )
-                raise CompilationError(msg)
-            if config_name != NONE_NAME:
-                flags |= ClassFlags.CONFIG
+                parent = self.context.parents[class_path]
 
-            if any(
-                VariableModifier.LOCALIZED in variable.modifiers
-                for _, declaration in self.context.references.iter_class_hierarchy(
-                    class_path, self.context.parents
-                )
-                for variable in declaration.variables
-            ):
-                flags |= ClassFlags.LOCALIZED
+                if parent is None:
+                    msg = "Building root classes is not supported yet"
+                    raise NotImplementedError(msg)
 
-            if self._has_instanced_properties(class_path):
-                flags |= ClassFlags.HAS_INSTANCED_PROPS
+                flags = ClassFlags.COMPILED | ClassFlags.PARSED
+                flags |= self._resolve_inherited_modifier_flags(class_path)
 
-            for modifier in exports.declaration.modifiers:
-                modifier_name = modifier.name
-                if (
-                    modifier_name in CLASS_EDITOR_MODIFIERS
-                    or modifier_name is ClassModifierName.IMPLEMENTS
+                if exports.declaration.is_interface:
+                    flags |= ClassFlags.INTERFACE | ClassFlags.ABSTRACT
+
+                config_name = self._resolve_config_name(class_path)
+                if config_name == NONE_NAME and any(
+                    VariableModifier.CONFIG in variable.modifiers
+                    or VariableModifier.GLOBAL_CONFIG in variable.modifiers
+                    for variable in exports.declaration.variables
                 ):
-                    continue
-
-                if modifier_name == ClassModifierName.NATIVE:
-                    msg = f"Cannot compile native class {class_path}"
+                    msg = f"Class {class_path} needs a config name for config or globalconfig properties"
                     raise CompilationError(msg)
+                if config_name != NONE_NAME:
+                    flags |= ClassFlags.CONFIG
 
-                if modifier_name not in supported_modifiers:
-                    msg = (
-                        f"Class modifier {modifier_name!r} on {class_path} "
-                        "is not supported by the package builder yet"
+                if any(
+                    VariableModifier.LOCALIZED in variable.modifiers
+                    for _, declaration in self.context.references.iter_class_hierarchy(
+                        class_path, self.context.parents
                     )
-                    raise NotImplementedError(msg)
-
-                if modifier_name in CLASS_MODIFIER_FLAGS:
-                    flags |= CLASS_MODIFIER_FLAGS[modifier_name]
-                elif modifier_name in CLASS_MODIFIER_CLEAR_FLAGS:
-                    flags &= ~CLASS_MODIFIER_CLEAR_FLAGS[modifier_name]
-                else:
-                    msg = f"Class modifier {modifier_name!r} on {class_path} has no implementation."
-                    raise NotImplementedError(msg)
-
-            parent_reference = self.references.class_object_reference(parent)
-
-            exports.class_object.super_object = parent_reference
-
-            payload = UClassPayload(
-                super_struct=parent_reference,
-                within=self.references.class_object_reference(
-                    self.resolve_within_class(class_path)
-                ),
-                default_object=exports.default_object.reference(),
-                class_flags=flags,
-                state_flags=StateFlags.AUTO,
-                config_name=config_name,
-                probe_mask=self._probe_mask(class_path),
-            )
-
-            interfaces = self._resolve_implemented_interfaces(
-                class_path, exports.declaration.modifiers
-            )
-            inherited_interfaces: dict[ReferencePath, ReferencePath] = {}
-
-            if interfaces:
-                for owner, declaration in self.context.references.iter_class_hierarchy(
-                    parent, self.context.parents
+                    for variable in declaration.variables
                 ):
-                    for interface in self._resolve_implemented_interfaces(
-                        owner, declaration.modifiers
+                    flags |= ClassFlags.LOCALIZED
+
+                if self._has_instanced_properties(class_path):
+                    flags |= ClassFlags.HAS_INSTANCED_PROPS
+
+                for modifier in exports.declaration.modifiers:
+                    modifier_name = modifier.name
+                    if (
+                        modifier_name in CLASS_EDITOR_MODIFIERS
+                        or modifier_name is ClassModifierName.IMPLEMENTS
                     ):
-                        inherited_interfaces.setdefault(interface, owner)
+                        continue
 
-            for interface in interfaces:
-                inherited_owner = inherited_interfaces.get(interface)
-                if inherited_owner is not None:
-                    msg = (
-                        f"{class_path}: Interface {interface} is already "
-                        f"implemented by {inherited_owner}"
-                    )
-                    raise CompilationError(msg)
-                self._validate_interface_methods(class_path, interface)
+                    if modifier_name == ClassModifierName.NATIVE:
+                        msg = f"Cannot compile native class {class_path}"
+                        raise CompilationError(msg)
 
-                reference = self.references.class_object_reference(interface)
-                payload.interfaces[reference] = ReferencePath()
+                    if modifier_name not in supported_modifiers:
+                        msg = (
+                            f"Class modifier {modifier_name!r} on {class_path} "
+                            "is not supported by the package builder yet"
+                        )
+                        raise NotImplementedError(msg)
 
-            self._apply_editor_modifiers(class_path, payload)
-            exports.class_object.payload = payload
+                    if modifier_name in CLASS_MODIFIER_FLAGS:
+                        flags |= CLASS_MODIFIER_FLAGS[modifier_name]
+                    elif modifier_name in CLASS_MODIFIER_CLEAR_FLAGS:
+                        flags &= ~CLASS_MODIFIER_CLEAR_FLAGS[modifier_name]
+                    else:
+                        msg = f"Class modifier {modifier_name!r} on {class_path} has no implementation."
+                        raise NotImplementedError(msg)
+
+                parent_reference = self.references.class_object_reference(parent)
+
+                exports.class_object.super_object = parent_reference
+
+                payload = UClassPayload(
+                    super_struct=parent_reference,
+                    within=self.references.class_object_reference(
+                        self.resolve_within_class(class_path)
+                    ),
+                    default_object=exports.default_object.reference(),
+                    class_flags=flags,
+                    state_flags=StateFlags.AUTO,
+                    config_name=config_name,
+                    probe_mask=self._probe_mask(class_path),
+                )
+
+                interfaces = self._resolve_implemented_interfaces(
+                    class_path, exports.declaration.modifiers
+                )
+                inherited_interfaces: dict[ReferencePath, ReferencePath] = {}
+
+                if interfaces:
+                    for owner, declaration in self.context.references.iter_class_hierarchy(
+                        parent, self.context.parents
+                    ):
+                        for interface in self._resolve_implemented_interfaces(
+                            owner, declaration.modifiers
+                        ):
+                            inherited_interfaces.setdefault(interface, owner)
+
+                for interface in interfaces:
+                    inherited_owner = inherited_interfaces.get(interface)
+                    if inherited_owner is not None:
+                        msg = (
+                            f"{class_path}: Interface {interface} is already "
+                            f"implemented by {inherited_owner}"
+                        )
+                        raise CompilationError(msg)
+                    self._validate_interface_methods(class_path, interface)
+
+                    reference = self.references.class_object_reference(interface)
+                    payload.interfaces[reference] = ReferencePath()
+
+                self._apply_editor_modifiers(class_path, payload)
+                exports.class_object.payload = payload
 
     def _resolve_inherited_state(self, class_path: ReferencePath, name: FName) -> ReferencePath:
         parent = self.context.parents[class_path]
@@ -534,7 +543,9 @@ class ClassBuilder(BuildComponent):
             state_class = self.references.class_object_reference(CORE_STATE_PATH)
 
             for state in reversed(exports.declaration.states):
-                with declaration_context(class_path + state.name, state.location):
+                with error_context(
+                    source=self.context.loader.source_path(class_path), location=state.location
+                ):
                     if (
                         state.parent is not None
                         or any(
@@ -567,11 +578,14 @@ class ClassBuilder(BuildComponent):
                             ),
                             probe_mask=self._probe_mask(class_path, state.name),
                         ),
+                        source=self.context.loader.source_path(class_path),
+                        source_location=state.location,
                     )
                     class_payload.children = self.package.add_export(obj)
 
     def build_class_fields(self) -> None:
         for class_path, exports in self.classes.items():
+            source = self.context.loader.source_path(class_path)
             payload = exports.class_object.payload
 
             if not isinstance(payload, UClassPayload):
@@ -579,10 +593,11 @@ class ClassBuilder(BuildComponent):
                 raise ValueError(msg)  # noqa: TRY004
 
             for variable in reversed(exports.declaration.variables):
-                obj = self.properties.create_field(
-                    exports.class_object, variable, class_path, payload.children
-                )
-                payload.children = obj.reference()
+                with error_context(source=source, location=variable.location):
+                    obj = self.properties.create_field(
+                        exports.class_object, variable, class_path, payload.children
+                    )
+                    payload.children = obj.reference()
 
     def _has_instanced_properties(self, class_path: ReferencePath) -> bool:
         """Check direct and inherited fields for instanced object references."""

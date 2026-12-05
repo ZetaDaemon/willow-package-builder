@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 
 from willow_package_builder.compiler.semantics.intrinsics import IntrinsicDefinition
-from willow_package_builder.logging import CompilationError
 from willow_package_builder.upackage import (
     CORE_CLASS_PATH,
     CORE_ENUM_PATH,

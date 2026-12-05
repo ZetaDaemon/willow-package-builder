@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, cast
@@ -13,7 +14,7 @@ from willow_package_builder.logging import (
     CompilationError,
     ValueBuildError,
     WarningCode,
-    declaration_context,
+    error_context,
     warn,
 )
 from willow_package_builder.package_config import collect_visible_packages
@@ -57,7 +58,6 @@ class ValueBuilder(BuildComponent):
     enums: EnumBuilder
     struct_builder: StructBuilder
     implicit_fixed_index: bool = field(default=False, kw_only=True)
-    allow_dump_fixups: bool = field(default=False, kw_only=True)
     reference_base: ReferencePath | None = field(default=None, kw_only=True)
     yaml_root: ReferencePath | None = field(default=None, kw_only=True)
     external_archetype: ReferencePath | None = field(default=None, kw_only=True)
@@ -65,7 +65,7 @@ class ValueBuilder(BuildComponent):
     reference_scope: Mapping[FName, ReferencePath] = field(default_factory=dict, kw_only=True)
 
     def _build_object_value(
-        self, context: str, value: object, resolved_type: ResolvedType
+        self, value: object, resolved_type: ResolvedType
     ) -> ObjectValue | NullValue:
         if value is None:
             return NullValue()
@@ -78,10 +78,10 @@ class ValueBuilder(BuildComponent):
             path = value
         elif isinstance(value, str) and value.strip():
             annotation, path = parse_reference_text(
-                context, value, reference_base=self.reference_base, yaml_root=self.yaml_root
+                value, reference_base=self.reference_base, yaml_root=self.yaml_root
             )
         else:
-            msg = f"{context}: Expected an object reference or null, got {value!r}"
+            msg = f"Expected an object reference or null, got {value!r}"
             raise ValueBuildError(msg)
 
         if path.outer is None:
@@ -90,13 +90,13 @@ class ValueBuilder(BuildComponent):
         class_path = resolved_type.declaration_path
 
         if class_path is None:
-            msg = f"{context}: Object property has no declared class"
+            msg = "Object property has no declared class"
             raise ValueError(msg)
 
-        annotation = self.resolve_reference_annotation(context, annotation, class_path)
+        annotation = self.resolve_reference_annotation(annotation, class_path)
         return ObjectValue(annotation, path)
 
-    def _build_class_value(self, context: str, value: object) -> ObjectValue | NullValue:
+    def _build_class_value(self, value: object) -> ObjectValue | NullValue:
         if value is None:
             return NullValue()
 
@@ -107,12 +107,12 @@ class ValueBuilder(BuildComponent):
             annotation = None
             path = value
         elif isinstance(value, str) and value.strip():
-            annotation, path = parse_reference_text(context, value)
+            annotation, path = parse_reference_text(value)
         else:
-            msg = f"{context}: Expected a class reference or null, got {value!r}"
+            msg = f"Expected a class reference or null, got {value!r}"
             raise ValueBuildError(msg)
 
-        annotation = self.resolve_reference_annotation(context, annotation, CORE_CLASS_PATH)
+        annotation = self.resolve_reference_annotation(annotation, CORE_CLASS_PATH)
         visible = collect_visible_packages(self.config, self.context.packages)
 
         try:
@@ -120,19 +120,19 @@ class ValueBuilder(BuildComponent):
                 path, self.config.name, visible, include_intrinsics=True
             )
         except CompilationError as error:
-            msg = f"{context}: {error}"
-            raise ValueBuildError(msg) from error
+            msg = error.args[0]
+            raise ValueBuildError(
+                msg, location=error.location, context=error.context, frames=error.frames
+            ) from error
 
         return ObjectValue(annotation, path)
 
-    def _build_array_value(
-        self, context: str, value: object, resolved_type: ResolvedType
-    ) -> ArrayValue:
+    def _build_array_value(self, value: object, resolved_type: ResolvedType) -> ArrayValue:
         match value:
             case ():
                 return ArrayValue()
 
-            case None if self.allow_dump_fixups:
+            case None if self.config.name in self.context.references.reference_packages:
                 return ArrayValue()
 
             case list():
@@ -140,23 +140,18 @@ class ValueBuilder(BuildComponent):
                 elements = cast("list[object]", value)
                 values = replace(self, external_archetype=None)
 
-                return ArrayValue(
-                    [
-                        values.build_value(f"{context}, element {index}", element, element_type)
-                        for index, element in enumerate(elements)
-                    ]
-                )
+                result = ArrayValue()
+                for index, element in enumerate(elements):
+                    with error_context(index=index):
+                        result.elements.append(values.build_value(element, element_type))
+                return result
 
             case _:
-                msg = f"{context}: Expected an array, got {value!r}"
+                msg = f"Expected an array, got {value!r}"
                 raise ValueBuildError(msg)
 
     def _build_struct_value(
-        self,
-        context: str,
-        value: object,
-        resolved_type: ResolvedType,
-        existing: Value | None = None,
+        self, value: object, resolved_type: ResolvedType, existing: Value | None = None
     ) -> StructValue:
         match value:
             case ():
@@ -164,17 +159,17 @@ class ValueBuilder(BuildComponent):
             case _:
                 pass
         if not isinstance(value, dict):
-            msg = f"{context}: Expected a struct mapping, got {value!r}"
+            msg = f"Expected a struct mapping, got {value!r}"
             raise ValueBuildError(msg)
 
         path = resolved_type.declaration_path
 
         if path is None:
-            msg = f"{context}: Struct type has no declaration path"
+            msg = "Struct type has no declaration path"
             raise ValueError(msg)
 
         if existing is not None and not isinstance(existing, StructValue):
-            msg = f"{context}: Existing property value is not a struct"
+            msg = "Existing property value is not a struct"
             raise ValueError(msg)
 
         # Establish the baseline for partially supplied nested fields.
@@ -188,32 +183,28 @@ class ValueBuilder(BuildComponent):
             elif isinstance(raw_name, str):
                 name = FName(raw_name)
             else:
-                msg = f"{context}: Struct field names must be names or strings"
+                msg = "Struct field names must be names or strings"
                 raise ValueBuildError(msg)
 
             if name in fields:
-                msg = f"{context}: Duplicate struct field {name}"
+                msg = f"Duplicate struct field {name}"
                 raise ValueBuildError(msg)
 
             fields[name] = raw_value
 
-        supplied = self.build_struct_values(context, path, fields, base.values)
+        supplied = self.build_struct_values(path, fields, base.values)
 
         if isinstance(existing, StructValue):
-            self._warn_external_binary_defaults(context, path, supplied)
+            self._warn_external_binary_defaults(path, supplied)
 
         try:
             return self.struct_builder.make_struct(path, supplied, base)
         except ValueError as error:
-            msg = f"{context}: {error}"
+            msg = str(error)
             raise ValueBuildError(msg) from error
 
     def build_value(
-        self,
-        context: str,
-        value: object,
-        resolved_type: ResolvedType,
-        existing: Value | None = None,
+        self, value: object, resolved_type: ResolvedType, existing: Value | None = None
     ) -> Value:
         """Convert Python data into a value of its declared type."""
         match resolved_type.category, value:
@@ -249,29 +240,29 @@ class ValueBuilder(BuildComponent):
                         IdentifierValue(ReferencePath(value)), resolved_type
                     )
                 except ValueError as error:
-                    msg = f"{context}: {error}"
+                    msg = str(error)
                     raise ValueBuildError(msg) from error
 
             case TypeCategory.INTERFACE, None:
                 return NullValue()
 
             case TypeCategory.OBJECT, _:
-                return self._build_object_value(context, value, resolved_type)
+                return self._build_object_value(value, resolved_type)
 
             case TypeCategory.CLASS, _:
-                return self._build_class_value(context, value)
+                return self._build_class_value(value)
 
             case TypeCategory.ARRAY, _:
-                return self._build_array_value(context, value, resolved_type)
+                return self._build_array_value(value, resolved_type)
 
             case TypeCategory.STRUCT, _:
-                return self._build_struct_value(context, value, resolved_type, existing)
+                return self._build_struct_value(value, resolved_type, existing)
 
             case TypeCategory.DELEGATE, None:
                 return DelegateValue()
 
             case TypeCategory.DELEGATE, _:
-                msg = f"{context}: Non-empty delegate values are not implemented"
+                msg = "Non-empty delegate values are not implemented"
                 raise NotImplementedError(msg)
 
             case (
@@ -287,30 +278,24 @@ class ValueBuilder(BuildComponent):
                 pass
 
             case _:
-                msg = (
-                    f"{context}: Building values of type "
-                    f"{resolved_type.category.value} is not implemented"
-                )
+                msg = f"Building values of type {resolved_type.category.value} is not implemented"
                 raise NotImplementedError(msg)
 
-        msg = f"{context}: Invalid {resolved_type.category.value} value: {value!r}"
+        msg = f"Invalid {resolved_type.category.value} value: {value!r}"
         raise ValueBuildError(msg)
 
     def build_field_value(
         self,
-        context: str,
         definition: VariableDeclaration,
         value: object,
         resolved_type: ResolvedType,
         existing: Value | None = None,
     ) -> Value:
         if isinstance(value, ArrayDefaults):
-            return self._build_indexed_array_value(
-                context, definition, value, resolved_type, existing
-            )
+            return self._build_indexed_array_value(definition, value, resolved_type, existing)
 
         if definition.array_dimension == 1:
-            return self.build_value(context, value, resolved_type, existing)
+            return self.build_value(value, resolved_type, existing)
 
         if self.implicit_fixed_index and not isinstance(value, list):
             indexed = ArrayDefaults(
@@ -320,42 +305,38 @@ class ValueBuilder(BuildComponent):
                     )
                 ]
             )
-            return self._build_indexed_array_value(
-                context, definition, indexed, resolved_type, existing
-            )
+            return self._build_indexed_array_value(definition, indexed, resolved_type, existing)
 
         if not isinstance(value, list):
-            msg = f"{context}: Expected a fixed-size array"
+            msg = "Expected a fixed-size array"
             raise ValueBuildError(msg)
 
         if len(value) != definition.array_dimension:
-            msg = f"{context}: Expected {definition.array_dimension} elements, got {len(value)}"
+            msg = f"Expected {definition.array_dimension} elements, got {len(value)}"
             raise ValueBuildError(msg)
 
         previous: list[Value] | None = None
 
         if existing is not None:
             if not isinstance(existing, ArrayValue):
-                msg = f"{context}: Existing fixed-array value is not an ArrayValue"
+                msg = "Existing fixed-array value is not an ArrayValue"
                 raise ValueError(msg)
 
             if len(existing.elements) != definition.array_dimension:
-                msg = f"{context}: Existing fixed-array length does not match its declaration"
+                msg = "Existing fixed-array length does not match its declaration"
                 raise ValueError(msg)
 
             previous = existing.elements
 
-        return ArrayValue(
-            [
-                self.build_value(
-                    f"{context}, element {index}",
-                    element,
-                    resolved_type,
-                    None if previous is None else previous[index],
+        result = ArrayValue()
+        for index, element in enumerate(value):
+            with error_context(index=index):
+                result.elements.append(
+                    self.build_value(
+                        element, resolved_type, None if previous is None else previous[index]
+                    )
                 )
-                for index, element in enumerate(value)
-            ]
-        )
+        return result
 
     def resolve_field_type(
         self, definition: VariableDeclaration, owner_class: ReferencePath
@@ -366,16 +347,16 @@ class ValueBuilder(BuildComponent):
         package_name = owner_class.outer.name
         config = next(config for config in self.context.packages if config.name == package_name)
         visible = collect_visible_packages(config, self.context.packages)
-        path = owner_class + definition.name
 
-        with declaration_context(path, definition.location):
+        with error_context(
+            source=self.context.loader.source_path(owner_class), location=definition.location
+        ):
             return self.context.references.resolve_type(
                 definition.type_ref, owner_class, visible, self.context.parents
             )
 
     def build_class_values(
         self,
-        context: str,
         class_path: ReferencePath,
         properties: dict[FName, object],
         defaults: dict[FName, Value] | None = None,
@@ -384,40 +365,37 @@ class ValueBuilder(BuildComponent):
         result: dict[FName, Value] = {}
 
         for supplied_name, raw_value in properties.items():
-            field_context = f"{context}, property {supplied_name!r}"
+            with error_context(field=str(supplied_name)):
+                try:
+                    member = self.context.references.resolve_variable(
+                        class_path, supplied_name, self.context.parents
+                    )
+                    definition = member.declaration
+                    resolved = self.resolve_field_type(definition, member.owner_class)
+                except CompilationError as error:
+                    msg = error.args[0]
+                    raise ValueBuildError(
+                        msg, location=error.location, context=error.context, frames=error.frames
+                    ) from error
 
-            try:
-                member = self.context.references.resolve_variable(
-                    class_path, supplied_name, self.context.parents
-                )
-                definition = member.declaration
-                resolved = self.resolve_field_type(definition, member.owner_class)
-            except CompilationError as error:
-                msg = f"{field_context}: {error}"
-                raise ValueBuildError(msg) from error
+                name = definition.name
 
-            name = definition.name
+                if name in result:
+                    msg = "Duplicate property"
+                    raise ValueBuildError(msg)
 
-            if name in result:
-                msg = f"{field_context}: Duplicate property"
-                raise ValueBuildError(msg)
+                existing = None if defaults is None else defaults.get(name)
+                values = self
 
-            existing = None if defaults is None else defaults.get(name)
+                if name in self.known_archetype_properties:
+                    values = replace(self, external_archetype=None)
 
-            values = self
-
-            if name in self.known_archetype_properties:
-                values = replace(self, external_archetype=None)
-
-            result[name] = values.build_field_value(
-                field_context, definition, raw_value, resolved, existing
-            )
+                result[name] = values.build_field_value(definition, raw_value, resolved, existing)
 
         return result
 
     def build_struct_values(
         self,
-        context: str,
         struct_path: ReferencePath,
         properties: dict[FName, object],
         defaults: dict[FName, Value] | None = None,
@@ -433,34 +411,32 @@ class ValueBuilder(BuildComponent):
         result: dict[FName, Value] = {}
 
         for supplied_name, raw_value in properties.items():
-            field_context = f"{context}, field {supplied_name!r}"
+            with error_context(field=str(supplied_name)):
+                try:
+                    member = self.context.references.resolve_struct_variable(
+                        struct_path, supplied_name, self.context.parents, visible
+                    )
+                    definition = member.declaration
+                    resolved = self.resolve_field_type(definition, member.owner_class)
+                except CompilationError as error:
+                    msg = error.args[0]
+                    raise ValueBuildError(
+                        msg, location=error.location, context=error.context, frames=error.frames
+                    ) from error
 
-            try:
-                member = self.context.references.resolve_struct_variable(
-                    struct_path, supplied_name, self.context.parents, visible
-                )
-                definition = member.declaration
-                resolved = self.resolve_field_type(definition, member.owner_class)
-            except CompilationError as error:
-                msg = f"{field_context}: {error}"
-                raise ValueBuildError(msg) from error
+                name = definition.name
 
-            name = definition.name
+                if name in result:
+                    msg = "Duplicate struct field"
+                    raise ValueBuildError(msg)
 
-            if name in result:
-                msg = f"{field_context}: Duplicate struct field"
-                raise ValueBuildError(msg)
-
-            existing = None if defaults is None else defaults.get(name)
-
-            result[name] = self.build_field_value(
-                field_context, definition, raw_value, resolved, existing
-            )
+                existing = None if defaults is None else defaults.get(name)
+                result[name] = self.build_field_value(definition, raw_value, resolved, existing)
 
         return result
 
     def resolve_reference_annotation(
-        self, context: str, annotation: ReferencePath | None, expected_class: ReferencePath
+        self, annotation: ReferencePath | None, expected_class: ReferencePath
     ) -> ReferencePath:
         if annotation is None:
             return expected_class
@@ -472,18 +448,19 @@ class ValueBuilder(BuildComponent):
                 annotation, self.config.name, visible, include_intrinsics=True
             )
         except CompilationError as error:
-            msg = f"{context}: {error}"
-            raise ValueBuildError(msg) from error
+            msg = error.args[0]
+            raise ValueBuildError(
+                msg, location=error.location, context=error.context, frames=error.frames
+            ) from error
 
         if not self.context.references.is_subclass(path, expected_class, self.context.parents):
-            msg = f"{context}: Reference annotation {path} does not extend {expected_class}"
+            msg = f"Reference annotation {path} does not extend {expected_class}"
             raise ValueBuildError(msg)
 
         return path
 
     def _apply_array_default_operation(
         self,
-        context: str,
         array: ArrayValue,
         update: ArrayDefaultOperation,
         element_type: ResolvedType,
@@ -493,43 +470,39 @@ class ValueBuilder(BuildComponent):
         category = update.category
         elements = array.elements
 
-        if update.location is not None:
-            context = f"{context} at {update.location}"
-
         if fixed and category is not ArrayDefaultOperationCategory.SET_INDEX:
-            msg = f"{context}: {category.name} requires a dynamic array"
+            msg = f"{category.name} requires a dynamic array"
             raise ValueBuildError(msg)
 
         match category:
             case ArrayDefaultOperationCategory.SET_INDEX:
                 index = update.index
                 if index is None or index < 0 or (fixed and index >= len(elements)):
-                    msg = f"{context}: Array index {index} out of bounds"
+                    msg = f"Array index {index} out of bounds"
                     raise ValueBuildError(msg)
 
                 (raw_value,) = update.values
                 while len(elements) <= index:
                     elements.append(self.struct_builder.initial_value(element_type))
 
-                elements[index] = self.build_value(
-                    f"{context}, element {index}", raw_value, element_type, elements[index]
-                )
+                elements[index] = self.build_value(raw_value, element_type, elements[index])
 
             case ArrayDefaultOperationCategory.ADD:
                 (raw_value,) = update.values
-                elements.append(self.build_value(context, raw_value, element_type))
+                with error_context(index=len(elements)):
+                    elements.append(self.build_value(raw_value, element_type))
 
             case ArrayDefaultOperationCategory.REMOVE_INDEX:
                 index = update.index
                 if index is None or not 0 <= index < len(elements):
-                    msg = f"{context}: Array index {index} out of bounds"
+                    msg = f"Array index {index} out of bounds"
                     raise ValueBuildError(msg)
 
                 del elements[index]
 
             case ArrayDefaultOperationCategory.REMOVE:
                 (raw_value,) = update.values
-                search = self.build_value(context, raw_value, element_type)
+                search = self.build_value(raw_value, element_type)
                 elements[:] = [
                     element
                     for element in elements
@@ -538,8 +511,8 @@ class ValueBuilder(BuildComponent):
 
             case ArrayDefaultOperationCategory.REPLACE:
                 raw_search, raw_replacement = update.values
-                search = self.build_value(context, raw_search, element_type)
-                replacement = self.build_value(context, raw_replacement, element_type)
+                search = self.build_value(raw_search, element_type)
+                replacement = self.build_value(raw_replacement, element_type)
                 for index, element in enumerate(elements):
                     if self._array_default_values_match(element, search):
                         elements[index] = deepcopy(replacement)
@@ -556,7 +529,6 @@ class ValueBuilder(BuildComponent):
 
     def _build_indexed_array_value(
         self,
-        context: str,
         definition: VariableDeclaration,
         value: ArrayDefaults,
         resolved_type: ResolvedType,
@@ -565,22 +537,20 @@ class ValueBuilder(BuildComponent):
         fixed = definition.array_dimension > 1
 
         if not fixed and resolved_type.category is not TypeCategory.ARRAY:
-            msg = f"{context}: Indexed defaults require an array property"
+            msg = "Indexed defaults require an array property"
             raise ValueBuildError(msg)
 
         element_type = resolved_type if fixed else resolved_type.arguments[0]
 
         if value.has_initial:
-            initial = self.build_field_value(
-                context, definition, value.initial, resolved_type, existing
-            )
+            initial = self.build_field_value(definition, value.initial, resolved_type, existing)
             if not isinstance(initial, ArrayValue):
-                msg = f"{context}: Array initializer did not produce an array"
+                msg = "Array initializer did not produce an array"
                 raise ValueError(msg)
             result = initial
         elif existing is not None:
             if not isinstance(existing, ArrayValue):
-                msg = f"{context}: Existing array value is not an ArrayValue"
+                msg = "Existing array value is not an ArrayValue"
                 raise ValueError(msg)
             result = deepcopy(existing)
         elif fixed:
@@ -594,16 +564,26 @@ class ValueBuilder(BuildComponent):
             result = ArrayValue()
 
         if fixed and len(result.elements) != definition.array_dimension:
-            msg = f"{context}: Existing fixed-array length does not match its declaration"
+            msg = "Existing fixed-array length does not match its declaration"
             raise ValueError(msg)
 
         for update in value.updates:
-            self._apply_array_default_operation(context, result, update, element_type, fixed=fixed)
+            location_context = (
+                error_context(location=update.location)
+                if update.location is not None
+                else nullcontext()
+            )
+            index_context = (
+                error_context(index=update.index) if update.index is not None else nullcontext()
+            )
+
+            with location_context, index_context:
+                self._apply_array_default_operation(result, update, element_type, fixed=fixed)
 
         return result
 
     def _warn_external_binary_defaults(
-        self, context: str, struct_path: ReferencePath, supplied: dict[FName, Value]
+        self, struct_path: ReferencePath, supplied: dict[FName, Value]
     ) -> None:
         """Warn about unavailable defaults needed by serialized binary structs."""
         if self.external_archetype is None:
@@ -624,9 +604,10 @@ class ValueBuilder(BuildComponent):
             if missing:
                 omitted = ", ".join(sorted(str(name) for name in missing))
                 msg = (
-                    f"{context}: Values from external archetype "
-                    f"{self.external_archetype} are unavailable; omitted binary struct "
-                    f"fields use the available class/struct defaults: {omitted}"
+                    f"Values from external archetype {self.external_archetype} "
+                    "are unavailable\n"
+                    "Omitted binary struct fields use available class/struct defaults\n"
+                    f"Fields: {omitted}"
                 )
                 warn(WarningCode.EXTERNAL_ARCHETYPE_DEFAULTS, msg)
 
@@ -649,4 +630,5 @@ class ValueBuilder(BuildComponent):
                 msg = f"Struct field {name} has no declaration path"
                 raise ValueError(msg)
 
-            self._warn_external_binary_defaults(f"{context}, field {str(name)!r}", nested_path, {})
+            with error_context(field=str(name)):
+                self._warn_external_binary_defaults(nested_path, {})

@@ -1,12 +1,11 @@
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from willow_package_builder.builder.defaults_builder import DefaultsBuilder
-from willow_package_builder.builder.value_builder import ValueBuilder
 from willow_package_builder.games import get_game
 from willow_package_builder.logging import info
 from willow_package_builder.objects.definitions import ObjectDefinition, ObjectDefinitionFlag
 from willow_package_builder.package_config import collect_visible_packages
+from willow_package_builder.properties.value_serializer import ValueSerializer
 from willow_package_builder.upackage import Package, ReferencePath
 
 from .build_state import PackageBuildState
@@ -15,16 +14,19 @@ from .classes.enum_builder import EnumBuilder
 from .classes.function_builder import FunctionBuilder
 from .classes.property_builder import PropertyBuilder
 from .classes.struct_builder import StructBuilder
+from .defaults_builder import DefaultsBuilder
+from .object_database import ObjectRecord
 from .objects.object_builder import ObjectBuilder
 from .references import PackageReferences
+from .value_builder import ValueBuilder
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from willow_package_builder.builder.classes.exports import ClassExport, StructExport
     from willow_package_builder.package_config import PackageConfig
 
     from .build_context import BuildContext
+    from .classes.exports import ClassExport, StructExport
 
 
 @dataclass
@@ -172,3 +174,15 @@ class PackageBuilder:
         info("Constructed objects")
 
         return self.package
+
+    def object_inventory(self) -> tuple[ObjectRecord, ...]:
+        """Describe every export using fully qualified logical paths."""
+        serializer = ValueSerializer(self.package, self.context)
+
+        return tuple(
+            ObjectRecord(
+                path=ReferencePath(self.package.object_path(obj)),
+                class_path=serializer.object_class_path(obj),
+            )
+            for obj in self.package.iter_exports()
+        )

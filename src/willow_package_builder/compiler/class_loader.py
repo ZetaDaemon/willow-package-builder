@@ -1,19 +1,13 @@
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
-from willow_package_builder.compiler.source import decode_source
-from willow_package_builder.compiler.syntax.keyword import ScriptKeywords
-from willow_package_builder.compiler.syntax.lexer import Lexer, TokenCategory
-from willow_package_builder.compiler.syntax.modifiers import StructModifier
-from willow_package_builder.compiler.syntax.parser import FunctionParser
-from willow_package_builder.compiler.syntax.parser.defaults_parser import ArrayDefaults
-from willow_package_builder.compiler.syntax.punctuation import Punctuation
 from willow_package_builder.logging import (
     CompilationError,
+    SourceLocation,
     UnknownPropertyError,
     ValueBuildError,
     WarningCode,
-    declaration_context,
+    error_context,
     info,
     warn,
 )
@@ -30,6 +24,7 @@ from .semantics.reference_database import (
     PRIMITIVE_TYPES,
 )
 from .semantics.types import ResolvedType, TypeCategory
+from .source import tokenize_source
 from .syntax.declarations import (
     ClassDeclaration,
     FunctionDeclaration,
@@ -38,6 +33,12 @@ from .syntax.declarations import (
     TypeReference,
     VariableDeclaration,
 )
+from .syntax.keyword import ScriptKeywords
+from .syntax.lexer import TokenCategory
+from .syntax.modifiers import StructModifier
+from .syntax.parser import FunctionParser
+from .syntax.parser.defaults_parser import ArrayDefaults
+from .syntax.punctuation import Punctuation
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -57,7 +58,6 @@ class ClassSource:
 @dataclass
 class ClassLoader:
     packages: tuple[PackageConfig, ...]
-    build_packages: set[Path]
     references: ReferenceDatabase
 
     sources: dict[ReferencePath, ClassSource] = field(default_factory=dict, init=False, repr=False)
@@ -77,6 +77,7 @@ class ClassLoader:
                     raise CompilationError(msg)
 
                 self.sources[key] = ClassSource(config, source_path)
+                self.references.source_paths[key] = source_path
 
     def class_names(self, package_name: FName) -> tuple[ReferencePath, ...]:
         """Return indexed class names belonging to a package."""
@@ -167,16 +168,13 @@ class ClassLoader:
         function: FunctionDeclaration | OperatorDeclaration,
         config: PackageConfig,
     ) -> None:
-        if config.directory not in self.build_packages:
+        if config.name in self.references.reference_packages:
             return
 
         if function.body_tokens is None:
             return
 
-        owner = class_path
-        function_path = owner + function.fname
-
-        with declaration_context(function_path, function.location):
+        with error_context(source=self.source_path(class_path), location=function.location):
             parser = FunctionParser.from_tokens(function.body_tokens)
             variables = parser.parse_local_declarations()
 
@@ -184,9 +182,7 @@ class ClassLoader:
             parents = self.references.resolve_parent_classes(self.packages)
 
             for variable in variables:
-                variable_path = function_path + variable.name
-
-                with declaration_context(variable_path, variable.location):
+                with error_context(source=self.source_path(class_path), location=variable.location):
                     self._load_dimension_dependencies(variable, class_path, config, visible)
                     self._load_type_dependencies(
                         variable.type_ref, class_path, config, visible, parents
@@ -198,52 +194,46 @@ class ClassLoader:
         visible = collect_visible_packages(config, self.packages)
 
         if declaration.within is not None:
-            with declaration_context(class_path, declaration.location):
+            with error_context(source=self.source_path(class_path), location=declaration.location):
                 self.load_classes((declaration.within,), config.name, visible)
 
         parents = self.references.resolve_parent_classes(self.packages)
         self.references.inheritance_order(parents)
 
         for variable in declaration.variables:
-            path = class_path + variable.name
-
-            with declaration_context(path, variable.location):
+            with error_context(source=self.source_path(class_path), location=variable.location):
                 self._load_dimension_dependencies(variable, class_path, config, visible)
                 self._load_type_dependencies(
                     variable.type_ref, class_path, config, visible, parents
                 )
 
         for struct in declaration.structs:
-            struct_path = class_path + struct.name
-
-            with declaration_context(struct_path, struct.location):
+            with error_context(source=self.source_path(class_path), location=struct.location):
                 if struct.parent is not None:
                     self._load_type_dependencies(
                         TypeReference(struct.parent), class_path, config, visible, parents
                     )
 
                 for variable in struct.variables:
-                    path = struct_path + variable.name
-
-                    with declaration_context(path, variable.location):
+                    with error_context(
+                        source=self.source_path(class_path), location=variable.location
+                    ):
                         self._load_dimension_dependencies(variable, class_path, config, visible)
                         self._load_type_dependencies(
                             variable.type_ref, class_path, config, visible, parents
                         )
 
         for function in (*declaration.functions, *declaration.operators):
-            function_path = class_path + function.fname
-
-            with declaration_context(function_path, function.location):
+            with error_context(source=self.source_path(class_path), location=function.location):
                 if function.return_type is not None:
                     self._load_type_dependencies(
                         function.return_type, class_path, config, visible, parents
                     )
 
                 for parameter in function.parameters:
-                    parameter_path = function_path + parameter.name
-
-                    with declaration_context(parameter_path, parameter.location):
+                    with error_context(
+                        source=self.source_path(class_path), location=parameter.location
+                    ):
                         self._load_dimension_dependencies(parameter, class_path, config, visible)
                         self._load_type_dependencies(
                             parameter.type_ref, class_path, config, visible, parents
@@ -271,7 +261,7 @@ class ClassLoader:
                         struct_path, name, parents, visible
                     )
             except UnknownPropertyError as error:
-                if config.directory in self.build_packages:
+                if config.name not in self.references.reference_packages:
                     raise
 
                 display_path = owner_class if struct_path is None else struct_path
@@ -290,11 +280,9 @@ class ClassLoader:
             field_visible = collect_visible_packages(field_config, self.packages)
             definition = member.declaration
 
-            owner = member.owner_class if struct_path is None else struct_path
-
-            path = owner + definition.name
-
-            with declaration_context(path, definition.location):
+            with error_context(
+                source=self.source_path(member.owner_class), location=definition.location
+            ):
                 self._load_type_dependencies(
                     definition.type_ref, member.owner_class, field_config, field_visible, parents
                 )
@@ -340,18 +328,20 @@ class ClassLoader:
 
                     self._load_default_dependencies(properties, path.get_outer(), config, path)
                     value.clear()
-                    value.update(properties)  # pyright: ignore[reportUnknownMemberType]
+                    value.update(properties)
 
             case TypeCategory.OBJECT | TypeCategory.CLASS:
                 if not isinstance(value, str):
                     return
 
-                context = f"Default reference in {config.name}"
-                try:
-                    annotation, path = parse_reference_text(context, value)
-                except ValueBuildError as error:
-                    msg = str(error)
-                    raise CompilationError(msg) from error
+                with error_context(label=f"Default reference in {config.name}"):
+                    try:
+                        annotation, path = parse_reference_text(value)
+                    except ValueBuildError as error:
+                        msg = error.args[0]
+                        raise CompilationError(
+                            msg, location=error.location, context=error.context, frames=error.frames
+                        ) from error
 
                 visible = collect_visible_packages(config, self.packages)
                 is_class_reference = resolved.category is TypeCategory.CLASS
@@ -432,8 +422,7 @@ class ClassLoader:
             if owner.get_outer().name != package_name:
                 continue
 
-            source_text = decode_source(source.path.read_bytes(), source.path)
-            tokens = Lexer(source_text).tokenize()
+            tokens = tokenize_source(source.path.read_bytes(), source.path)
             depth = 0
 
             for index, token in enumerate(tokens):
@@ -460,8 +449,11 @@ class ClassLoader:
                 name = tokens[position]
 
                 if name.category is not TokenCategory.IDENTIFIER:
-                    msg = f"{source.path}: Expected {keyword} name at {name.line}:{name.column}"
-                    raise CompilationError(msg)
+                    with error_context(
+                        source=source.path, location=SourceLocation(name.line, name.column)
+                    ):
+                        msg = f"Expected: {keyword} name; received: {name}"
+                        raise CompilationError(msg)
 
                 owners = discovered.setdefault(ReferencePath(name.fname), [])
 
@@ -545,12 +537,8 @@ class ClassLoader:
             msg = f"No class source found: {key}"
             raise CompilationError(msg)
 
-        with declaration_context(source.path, None):
-            cached = load_or_parse_class(
-                source.config,
-                source.path,
-                include_body_tokens=source.config.directory in self.build_packages,
-            )
+        with error_context(source=source.path, location=None):
+            cached = load_or_parse_class(source.config, source.path, self.references)
         declaration = cached.declaration
 
         if declaration.name != FName(source.path.stem):
@@ -562,7 +550,7 @@ class ClassLoader:
 
         self.references.add_class(source.config.name, declaration)
 
-        if source.config.directory not in self.build_packages:
+        if source.config.name in self.references.reference_packages:
             class_path = f"{source.config.name}.{declaration.name}"
 
             for definition in (declaration, *declaration.structs):
@@ -597,27 +585,19 @@ class ClassLoader:
     def _resolve_declaration_dimensions(
         self, class_path: ReferencePath, declaration: ClassDeclaration, config: PackageConfig
     ) -> None:
-        owner = class_path
         visible = collect_visible_packages(config, self.packages)
         parents = self.references.resolve_parent_classes(self.packages)
 
-        targets: list[tuple[ReferencePath, VariableDeclaration | ParameterDeclaration]] = [
-            (owner + variable.name, variable) for variable in declaration.variables
-        ]
+        targets: list[VariableDeclaration | ParameterDeclaration] = list(declaration.variables)
 
         for struct in declaration.structs:
-            targets.extend(
-                (owner + struct.name + variable.name, variable) for variable in struct.variables
-            )
+            targets.extend((variable) for variable in struct.variables)
 
         for function in (*declaration.functions, *declaration.operators):
-            targets.extend(
-                (owner + function.fname + parameter.name, parameter)
-                for parameter in function.parameters
-            )
+            targets.extend((parameter) for parameter in function.parameters)
 
-        for path, target in targets:
-            with declaration_context(path, target.location):
+        for target in targets:
+            with error_context(source=self.source_path(class_path), location=target.location):
                 self._resolve_declaration_dimension(target, class_path, visible, parents)
 
     def load_declarations(self) -> None:

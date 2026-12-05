@@ -1,4 +1,5 @@
 from collections import deque
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -13,6 +14,7 @@ from willow_package_builder.logging import (
     CompilationError,
     UnknownPropertyError,
     ValueBuildError,
+    error_context,
     info,
 )
 from willow_package_builder.logging.diagnostics import ObjectDefinitionError
@@ -29,7 +31,6 @@ from willow_package_builder.payloads.instance_payload import (
     ComponentTemplatePayload,
     ObjectInstancePayload,
 )
-from willow_package_builder.properties.conversion import value_to_python
 from willow_package_builder.properties.merge import merge_values
 from willow_package_builder.properties.object_references import import_external_object
 from willow_package_builder.properties.reference_text import parse_reference_text
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
     from willow_package_builder.builder.references import PackageReferences
     from willow_package_builder.builder.value_builder import ValueBuilder
     from willow_package_builder.compiler.syntax.declarations import (
+        ClassDeclaration,
         TypeReference,
         VariableDeclaration,
     )
@@ -173,9 +175,7 @@ class ObjectBuilder(BuildComponent):
             if isinstance(definition.outer, FolderDefinition):
                 definition.flags |= {ObjectDefinitionFlag.PUBLIC, ObjectDefinitionFlag.KEEP_ALIVE}
 
-            class_path, _ = self.context.references.resolve_class(
-                definition.class_name, self.config.name, visible
-            )
+            class_path, _ = self._resolve_definition_class(definition, visible)
             handler_type = get_class_handler(
                 class_path, self.context.references, self.context.parents
             )
@@ -228,22 +228,33 @@ class ObjectBuilder(BuildComponent):
                         flags |= ObjectFlags.PUBLIC
 
                     if definition.outer is None:
-                        msg = (
-                            f"{definition.source}, document {definition.document}: "
-                            "Objects must be placed inside a logical package directory"
-                        )
-                        raise ObjectDefinitionError(msg)
+                        with (
+                            error_context(
+                                source=definition.source,
+                                location=definition.location,
+                                source_locations=definition.source_locations,
+                            ),
+                            error_context(label=(f"Object {definition.reference}")),
+                        ):
+                            msg = "Objects must be placed inside a logical package directory"
+                            raise ObjectDefinitionError(msg)
 
-                    class_path, class_declaration = self.context.references.resolve_class(
-                        definition.class_name, self.config.name, visible
+                    class_path, class_declaration = self._resolve_definition_class(
+                        definition, visible
                     )
 
                     if class_declaration.is_abstract:
-                        msg = (
-                            f"{definition.source}, document {definition.document}: "
-                            f"Cannot construct abstract class {class_path}"
-                        )
-                        raise ObjectDefinitionError(msg)
+                        with (
+                            error_context(
+                                source=definition.source,
+                                location=definition.location,
+                                source_locations=definition.source_locations,
+                            ),
+                            error_context(label=(f"Object {definition.reference}")),
+                            error_context(field="Class"),
+                        ):
+                            msg = f"Cannot construct abstract class {class_path}"
+                            raise ObjectDefinitionError(msg)
 
                     object_class = self.references.class_object_reference(class_path)
                     archetype = self.references.class_object_reference(
@@ -257,6 +268,10 @@ class ObjectBuilder(BuildComponent):
             obj = self.construct_object(
                 class_path, object_class, definition.name, outer, flags, archetype, export_flags
             )
+            obj.source = definition.source
+            if isinstance(definition, ObjectDefinition):
+                obj.source_location = definition.location
+                obj.source_locations = definition.source_locations
             self.exports[definition] = obj
 
     def property_default_value(self, class_path: ReferencePath, name: FName) -> Value:
@@ -303,10 +318,7 @@ class ObjectBuilder(BuildComponent):
     def _build_properties(
         self, definition: ObjectDefinition, visible_packages: set[FName]
     ) -> dict[FName, Value]:
-        context = f"{definition.source} , document {definition.document}"
-        class_path, _ = self.context.references.resolve_class(
-            definition.class_name, self.config.name, visible_packages
-        )
+        class_path, _ = self._resolve_definition_class(definition, visible_packages)
 
         properties = definition.properties
 
@@ -318,21 +330,24 @@ class ObjectBuilder(BuildComponent):
         defaults: dict[FName, Value] = {}
 
         for supplied_name in properties:
-            try:
-                member = self.context.references.resolve_variable(
-                    class_path, supplied_name, self.context.parents
-                )
-                var_declaration = member.declaration
-                resolved = self.values.resolve_field_type(var_declaration, member.owner_class)
-            except CompilationError as error:
-                msg = f"{context}, property {supplied_name}: {error}"
-                raise ValueBuildError(msg) from error
+            with error_context(field=str(supplied_name)):
+                try:
+                    member = self.context.references.resolve_variable(
+                        class_path, supplied_name, self.context.parents
+                    )
+                    var_declaration = member.declaration
+                    resolved = self.values.resolve_field_type(var_declaration, member.owner_class)
+                except CompilationError as error:
+                    msg = error.args[0]
+                    raise ValueBuildError(
+                        msg, location=error.location, context=error.context, frames=error.frames
+                    ) from error
 
-            if resolved.category is TypeCategory.STRUCT:
-                name = var_declaration.name
-                defaults[name] = self.archetype_property_value(
-                    self.exports[definition], class_path, name
-                )
+                if resolved.category is TypeCategory.STRUCT:
+                    name = var_declaration.name
+                    defaults[name] = self.archetype_property_value(
+                        self.exports[definition], class_path, name
+                    )
 
         obj = self.exports[definition]
         values = replace(
@@ -342,7 +357,7 @@ class ObjectBuilder(BuildComponent):
             known_archetype_properties=self.known_archetype_properties(obj),
             yaml_root=definition.yaml_root,
         )
-        return values.build_class_values(context, class_path, properties, defaults)
+        return values.build_class_values(class_path, properties, defaults)
 
     def _build_handler_extras(self, handler: ClassHandler, obj: UObject) -> dict[FName, Value]:
         """Convert typed handler inputs without adding them to object properties."""
@@ -360,8 +375,8 @@ class ObjectBuilder(BuildComponent):
             if resolved_type is None or name not in definition.properties:
                 continue
 
-            context = f"{definition.source} , document {definition.document}, extra field {name}"
-            result[name] = values.build_value(context, definition.properties[name], resolved_type)
+            with error_context(field=str(name)):
+                result[name] = values.build_value(definition.properties[name], resolved_type)
 
         return result
 
@@ -384,8 +399,18 @@ class ObjectBuilder(BuildComponent):
 
             while current in definitions and current not in completed:
                 if current in active:
-                    msg = f"Object archetype cycle at {current}"
-                    raise ObjectDefinitionError(msg)
+                    definition = definitions[current]
+                    with (
+                        error_context(
+                            source=definition.source,
+                            location=definition.location,
+                            source_locations=definition.source_locations,
+                        ),
+                        error_context(label=(f"Object {definition.reference}")),
+                        error_context(field="Archetype"),
+                    ):
+                        msg = f"Object archetype cycle at {current}"
+                        raise ObjectDefinitionError(msg)
 
                 active.add(current)
                 chain.append(current)
@@ -400,37 +425,43 @@ class ObjectBuilder(BuildComponent):
                     msg = f"Object has an invalid payload: {definition.source}"
                     raise ValueError(msg)  # noqa: TRY004
 
-                try:
-                    if get_build_settings().log_objects and isinstance(
-                        definition.outer, FolderDefinition
-                    ):
-                        info(f"Building object {self.package.format_object(obj)}")
+                with (
+                    error_context(
+                        source=definition.source,
+                        location=definition.location,
+                        source_locations=definition.source_locations,
+                    ),
+                    error_context(label=f"Object {definition.reference}"),
+                ):
+                    try:
+                        if get_build_settings().log_objects and isinstance(
+                            definition.outer, FolderDefinition
+                        ):
+                            info(f"Building object {self.package.format_object(obj)}")
 
-                    payload.properties = self._build_properties(definition, visible)
+                        payload.properties = self._build_properties(definition, visible)
 
-                    if definition.handler is not None:
-                        handler = definition.handler
-                        handler.extra_values = self._build_handler_extras(handler, obj)
-                        payload.handler = handler
-                        payload.owner = obj
-                        handler.bind_property_access(
-                            partial(self._build_handler_property, handler, obj),
-                            partial(self._read_handler_archetype_property, obj),
-                            partial(self._read_handler_archetype_input, obj),
-                        )
-
-                        try:
+                        if definition.handler is not None:
+                            handler = definition.handler
+                            handler.extra_values = self._build_handler_extras(handler, obj)
+                            payload.handler = handler
+                            payload.owner = obj
+                            handler.bind_property_access(
+                                partial(self._build_handler_property, handler, obj),
+                                partial(self._read_handler_archetype_property, obj),
+                                partial(self._read_handler_archetype_input, obj),
+                            )
                             handler.build_properties(obj)
-                        except ObjectDefinitionError as error:
-                            msg = f"{definition.source}, document {definition.document}: {error}"
-                            raise ObjectDefinitionError(msg) from error
 
-                except ValueBuildError as error:
-                    msg = str(error)
-                    raise ObjectDefinitionError(msg) from error
+                        self.construct_instanced_properties(obj, definition.properties)
+
+                    except ValueBuildError as error:
+                        msg = error.args[0]
+                        raise ObjectDefinitionError(
+                            msg, location=error.location, context=error.context, frames=error.frames
+                        ) from error
 
                 completed.add(reference)
-                self.construct_instanced_properties(obj, definition.properties)
 
     def construct_object(
         self,
@@ -549,95 +580,106 @@ class ObjectBuilder(BuildComponent):
             if definition.archetype is None:
                 continue
 
-            context = f"{definition.source} , document {definition.document}"
-            annotation, path = parse_reference_text(
-                context,
-                definition.archetype,
-                reference_base=definition.reference,
-                yaml_root=definition.yaml_root,
-            )
-
-            try:
-                target = self.package.lookup_object_by_path(path)
-            except KeyError:
-                target = None
-
-            if target is None or isinstance(target, ExternalReference):
-                visible = collect_visible_packages(self.config, self.context.packages)
-                expected_class, _ = self.context.references.resolve_class(
-                    definition.class_name, self.config.name, visible
-                )
-                external_class = expected_class
-
-                if annotation is not None:
-                    try:
-                        external_class = self.context.references.resolve_class_path(
-                            annotation, self.config.name, visible, include_intrinsics=True
-                        )
-                    except CompilationError as error:
-                        msg = f"{context}: {error}"
-                        raise ObjectDefinitionError(msg) from error
-
-                    if external_class != expected_class:
-                        msg = (
-                            f"{context}: External archetype {path!r} must have "
-                            f"the same class as {self.package.format_object(obj)}"
-                        )
-                        raise ObjectDefinitionError(msg)
-
-                if isinstance(target, ExternalReference):
-                    imported_class = ReferencePath(target.class_package) + target.class_name
-
-                    if imported_class != external_class:
-                        msg = (
-                            f"{context}: Archetype {path!r} is already imported "
-                            f"as {imported_class}, expected {external_class}"
-                        )
-                        raise ObjectDefinitionError(msg)
-
-                obj.archetype = import_external_object(
-                    ObjectValue(external_class, path), self.package, self.context
-                )
-                continue
-
-            if not isinstance(target, UObject) or not isinstance(
-                target.payload, ObjectInstancePayload
+            with (
+                error_context(
+                    source=definition.source,
+                    location=definition.location,
+                    source_locations=definition.source_locations,
+                ),
+                error_context(label=f"Object {definition.reference}"),
+                error_context(field="Archetype"),
             ):
-                msg = f"{context}: Archetype {path!r} must be an object instance"
-                raise ObjectDefinitionError(msg)
-
-            if target is obj:
-                msg = f"{context}: Object cannot be its own archetype"
-                raise ObjectDefinitionError(msg)
-
-            if obj.object_class != target.object_class:
-                msg = (
-                    f"{context}: Archetype {path!r} must have the same class as "
-                    f"{self.package.format_object(obj)}"
+                annotation, path = parse_reference_text(
+                    definition.archetype,
+                    reference_base=definition.reference,
+                    yaml_root=definition.yaml_root,
                 )
-                raise ObjectDefinitionError(msg)
-
-            if annotation is not None:
-                visible = collect_visible_packages(self.config, self.context.packages)
 
                 try:
-                    annotation_path = self.context.references.resolve_class_path(
-                        annotation, self.config.name, visible, include_intrinsics=True
-                    )
-                except CompilationError as error:
-                    msg = f"{context}: {error}"
-                    raise ObjectDefinitionError(msg) from error
+                    target = self.package.lookup_object_by_path(path)
+                except KeyError:
+                    target = None
 
-                if not self.context.references.is_subclass(
-                    target.payload.class_path, annotation_path, self.context.parents
+                if target is None or isinstance(target, ExternalReference):
+                    visible = collect_visible_packages(self.config, self.context.packages)
+                    expected_class, _ = self.context.references.resolve_class(
+                        definition.class_name, self.config.name, visible
+                    )
+                    external_class = expected_class
+
+                    if annotation is not None:
+                        try:
+                            external_class = self.context.references.resolve_class_path(
+                                annotation, self.config.name, visible, include_intrinsics=True
+                            )
+                        except CompilationError as error:
+                            msg = error.args[0]
+                            raise ObjectDefinitionError(
+                                msg,
+                                location=error.location,
+                                context=error.context,
+                                frames=error.frames,
+                            ) from error
+
+                        if external_class != expected_class:
+                            msg = (
+                                f"External archetype {path!r} must have "
+                                f"the same class as {self.package.format_object(obj)}"
+                            )
+                            raise ObjectDefinitionError(msg)
+
+                    if isinstance(target, ExternalReference):
+                        imported_class = ReferencePath(target.class_package) + target.class_name
+
+                        if imported_class != external_class:
+                            msg = (
+                                f"Archetype {path!r} is already imported with another class\n"
+                                f"Expected: {external_class}; received: {imported_class}"
+                            )
+                            raise ObjectDefinitionError(msg)
+
+                    obj.archetype = import_external_object(
+                        ObjectValue(external_class, path), self.package, self.context
+                    )
+                    continue
+
+                if not isinstance(target, UObject) or not isinstance(
+                    target.payload, ObjectInstancePayload
                 ):
+                    msg = f"Archetype {path!r} must be an object instance"
+                    raise ObjectDefinitionError(msg)
+
+                if target is obj:
+                    msg = "Object cannot be its own archetype"
+                    raise ObjectDefinitionError(msg)
+
+                if obj.object_class != target.object_class:
                     msg = (
-                        f"{context}: Archetype {path!r} does not match "
-                        f"class annotation {annotation!r}"
+                        f"Archetype {path!r} must have the same class as "
+                        f"{self.package.format_object(obj)}"
                     )
                     raise ObjectDefinitionError(msg)
 
-            obj.archetype = target.reference()
+                if annotation is not None:
+                    visible = collect_visible_packages(self.config, self.context.packages)
+
+                    try:
+                        annotation_path = self.context.references.resolve_class_path(
+                            annotation, self.config.name, visible, include_intrinsics=True
+                        )
+                    except CompilationError as error:
+                        msg = error.args[0]
+                        raise ObjectDefinitionError(
+                            msg, location=error.location, context=error.context, frames=error.frames
+                        ) from error
+
+                    if not self.context.references.is_subclass(
+                        target.payload.class_path, annotation_path, self.context.parents
+                    ):
+                        msg = f"Archetype {path!r} does not match class annotation {annotation!r}"
+                        raise ObjectDefinitionError(msg)
+
+                obj.archetype = target.reference()
 
     def validate_archetype_cycles(self) -> None:
         """Reject cycles between explicitly linked object archetypes."""
@@ -655,10 +697,26 @@ class ObjectBuilder(BuildComponent):
 
             while current in objects and current not in completed:
                 if current in positions:
-                    cycle = chain[positions[current] :] + [current]
-                    paths = " -> ".join(self.package.object_path(objects[path]) for path in cycle)
-                    msg = f"Object archetype cycle: {paths}"
-                    raise ObjectDefinitionError(msg)
+                    cycle = [*chain[positions[current] :], current]
+                    paths = "\n".join(self.package.object_path(objects[path]) for path in cycle)
+                    obj = objects[current]
+                    source_context = (
+                        error_context(
+                            source=obj.source,
+                            location=obj.source_location,
+                            source_locations=obj.source_locations,
+                        )
+                        if obj.source is not None
+                        else nullcontext()
+                    )
+
+                    with (
+                        source_context,
+                        error_context(label=f"Object {obj.reference()}"),
+                        error_context(field="Archetype"),
+                    ):
+                        msg = f"Object archetype cycle\n{paths}"
+                        raise ObjectDefinitionError(msg)
 
                 positions[current] = len(chain)
                 chain.append(current)
@@ -816,7 +874,15 @@ class ObjectBuilder(BuildComponent):
                 continue
 
             obj = self.exports[definition]
-            definition.handler.prepare(obj)
+            with (
+                error_context(
+                    source=definition.source,
+                    location=definition.location,
+                    source_locations=definition.source_locations,
+                ),
+                error_context(label=f"Object {definition.reference}"),
+            ):
+                definition.handler.prepare(obj)
 
     @staticmethod
     def _handler_payload(obj: UObject) -> ObjectInstancePayload:
@@ -861,11 +927,9 @@ class ObjectBuilder(BuildComponent):
             known_archetype_properties=known,
             yaml_root=definition.yaml_root,
         )
-        context = f"{definition.source} , document {definition.document}, property {name}"
 
-        payload.properties[name] = values.build_field_value(
-            context, variable, value, resolved, existing
-        )
+        with error_context(field=str(name)):
+            payload.properties[name] = values.build_field_value(variable, value, resolved, existing)
 
     def _read_handler_archetype_input(self, obj: UObject, name: FName) -> object:
         """Find the nearest exported override and read its handler input."""
@@ -997,6 +1061,8 @@ class ObjectBuilder(BuildComponent):
             flags,
             template_path,
         )
+        child.source = obj.source
+        child.source_location = obj.source_location
         reference = ObjectValue(template_payload.class_path, child.reference())
         instancing.generated[key] = reference
         self.construct_instanced_properties(child, {}, instancing)
@@ -1180,6 +1246,9 @@ class ObjectBuilder(BuildComponent):
             class_path, self.context.parents
         ):
             for variable in declaration.variables:
+                if VariableModifier.NATIVE in variable.modifiers:
+                    continue
+
                 fields.setdefault(variable.name, (owner, variable))
 
         result = tuple(fields.values())
@@ -1289,6 +1358,8 @@ class ObjectBuilder(BuildComponent):
                 payload=ComponentTemplatePayload(
                     component_class, self.context, template_name=template_name
                 ),
+                source=cdo.source,
+                source_location=cdo.source_location,
             )
             reference = self.package.add_export(component)
             class_payload.component_defaults[template_name] = reference
@@ -1404,6 +1475,13 @@ class ObjectBuilder(BuildComponent):
                 ObjectFlags.DEFAULT_EXPORT | ObjectFlags.ARCHETYPE_OBJECT,
                 archetype,
             )
+            if template.layers:
+                owner_class, declaration = template.layers[-1]
+                obj.source = self.context.loader.source_path(owner_class)
+                obj.source_location = declaration.location
+            elif original is not None:
+                obj.source = original.source
+                obj.source_location = original.source_location
             tree[key] = obj
             self._reserve_default_object_tree(
                 template.children, obj.reference(), key, inherited, tree
@@ -1454,18 +1532,40 @@ class ObjectBuilder(BuildComponent):
                 if owner != class_path:
                     continue
 
-                defaults = merge_values(self.class_default_values(template.class_path), properties)
-                try:
-                    overrides = values.build_class_values(
-                        f"Default object {obj.reference()}",
-                        template.class_path,
-                        declaration.properties,
-                        defaults,
+                with (
+                    error_context(
+                        source=self.context.loader.source_path(owner), location=declaration.location
+                    ),
+                    error_context(label=f"Default object {obj.reference()}"),
+                ):
+                    defaults = merge_values(
+                        self.class_default_values(template.class_path), properties
                     )
-                except ValueBuildError as error:
-                    msg = str(error)
-                    raise CompilationError(msg, declaration.location) from error
-
-                properties = merge_values(properties, overrides)
+                    overrides = values.build_class_values(
+                        template.class_path, declaration.properties, defaults
+                    )
+                    properties = merge_values(properties, overrides)
 
             payload.properties = properties
+
+    def _resolve_definition_class(
+        self, definition: ObjectDefinition, visible_packages: set[FName]
+    ) -> tuple[ReferencePath, ClassDeclaration]:
+        with (
+            error_context(
+                source=definition.source,
+                location=definition.location,
+                source_locations=definition.source_locations,
+            ),
+            error_context(label=f"Object {definition.reference}"),
+            error_context(field="Class"),
+        ):
+            try:
+                return self.context.references.resolve_class(
+                    definition.class_name, self.config.name, visible_packages
+                )
+            except CompilationError as error:
+                msg = error.args[0]
+                raise ObjectDefinitionError(
+                    msg, location=error.location, context=error.context, frames=error.frames
+                ) from error

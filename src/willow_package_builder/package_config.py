@@ -1,9 +1,10 @@
-from functools import lru_cache
 import tomllib
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
+from willow_package_builder.logging import SourceLocation, error_context
 from willow_package_builder.logging.diagnostics import ConfigError
 from willow_package_builder.upackage import FName
 
@@ -30,39 +31,45 @@ class PackageConfig:
         if not isinstance(values, list) or not all(
             isinstance(value, str) and value for value in values
         ):
-            msg = f"{directory}: {key} must be a list of paths"
+            msg = "Expected a list of nonempty paths or package names"
             raise ConfigError(msg)
 
         values = cast("list[str]", values)
         resolved: list[Path] = []
 
-        for value in values:
-            explicit_path = (
-                Path(value).is_absolute() or "/" in value or "\\" in value or value in (".", "..")
-            )
+        for index, value in enumerate(values):
+            with error_context(index=index):
+                explicit_path = (
+                    Path(value).is_absolute()
+                    or "/" in value
+                    or "\\" in value
+                    or value in (".", "..")
+                )
 
-            if key != "references" or explicit_path:
-                resolved.append((directory / value).resolve())
-                continue
+                if key != "references" or explicit_path:
+                    resolved.append((directory / value).resolve())
+                    continue
 
-            name = FName(value)
-            matches = {
-                candidate.resolve()
-                for root in reference_paths
-                for candidate in root.iterdir()
-                if candidate.is_dir() and FName(candidate.name) == name
-            }
+                name = FName(value)
+                matches = {
+                    candidate.resolve()
+                    for root in reference_paths
+                    for candidate in root.iterdir()
+                    if candidate.is_dir() and FName(candidate.name) == name
+                }
 
-            if not matches:
-                msg = f"{directory}: Reference package {value!r} was not found in reference search directories"
-                raise ConfigError(msg)
+                if not matches:
+                    msg = (
+                        f"Reference package {value!r} was not found in reference search directories"
+                    )
+                    raise ConfigError(msg)
 
-            if len(matches) > 1:
-                candidates = ", ".join(str(path) for path in sorted(matches))
-                msg = f"{directory}: Ambiguous reference package {value!r}: {candidates}"
-                raise ConfigError(msg)
+                if len(matches) > 1:
+                    candidates = "\n".join(str(path) for path in sorted(matches))
+                    msg = f"Ambiguous reference package {value!r}\nCandidates:\n{candidates}"
+                    raise ConfigError(msg)
 
-            resolved.append(matches.pop())
+                resolved.append(matches.pop())
 
         return tuple(resolved)
 
@@ -70,37 +77,48 @@ class PackageConfig:
     def load(cls, directory: Path, reference_paths: tuple[Path, ...] = ()) -> PackageConfig:
         """Load the configuration for a package directory."""
         directory = directory.resolve()
+        config_path = directory / PACKAGE_CONFIG_FILENAME
         source_directories = (
             directory / CLASSES_DIRECTORY_NAME,
             directory / OBJECTS_DIRECTORY_NAME,
         )
+
         for source_directory in source_directories:
             if source_directory.exists() and not source_directory.is_dir():
-                msg = f"Expected a directory: {source_directory}"
-                raise ConfigError(msg)
+                msg = "Expected a directory"
+                raise ConfigError(msg, context=str(source_directory))
 
         if not any(path.is_dir() for path in source_directories):
-            msg = f"{directory}: Package must contain Classes or Objects"
-            raise ConfigError(msg)
-
-        config_path = directory / PACKAGE_CONFIG_FILENAME
+            msg = "Package must contain Classes or Objects"
+            raise ConfigError(msg, context=str(directory))
 
         try:
             with config_path.open("rb") as file:
                 data = tomllib.load(file)
-        except (OSError, tomllib.TOMLDecodeError) as error:
-            msg = f"{config_path}: {error}"
-            raise ConfigError(msg) from error
+        except tomllib.TOMLDecodeError as error:
+            msg = f"Invalid package TOML\n{error.msg}"
+            raise ConfigError(
+                msg, location=SourceLocation(error.lineno, error.colno), context=str(config_path)
+            ) from error
+        except OSError as error:
+            msg = f"Cannot read package configuration\n{error.strerror}"
+            raise ConfigError(msg, context=str(config_path)) from error
 
-        name = data.get("name")
-        references = cls._resolve_paths(
-            directory, data, "references", reference_paths=reference_paths
-        )
-        required = cls._resolve_paths(directory, data, "required")
+        with error_context(source=config_path):
+            name = data.get("name")
 
-        if not isinstance(name, str) or not name.strip():
-            msg = f"{directory}: package name must be a nonempty string"
-            raise ConfigError(msg)
+            with error_context(field="references"):
+                references = cls._resolve_paths(
+                    directory, data, "references", reference_paths=reference_paths
+                )
+
+            with error_context(field="required"):
+                required = cls._resolve_paths(directory, data, "required")
+
+            with error_context(field="name"):
+                if not isinstance(name, str) or not name.strip():
+                    msg = "Package name must be a nonempty string"
+                    raise ConfigError(msg)
 
         return cls(directory=directory, name=FName(name), references=references, required=required)
 
@@ -123,8 +141,8 @@ def load_package_graph(
     reference_paths = tuple(path.resolve() for path in reference_paths)
     for path in reference_paths:
         if not path.is_dir():
-            msg = f"Expected a reference search directory: {path}"
-            raise ConfigError(msg)
+            msg = "Expected a reference search directory"
+            raise ConfigError(msg, context=str(path))
 
     ordered: list[PackageConfig] = []
     completed: set[Path] = set()
@@ -137,9 +155,9 @@ def load_package_graph(
         if package_directory in active:
             cycle_start = active.index(package_directory)
             cycle = [*active[cycle_start:], package_directory]
-            description = " -> ".join(str(path) for path in cycle)
-            msg = f"Package dependency cycle: {description}"
-            raise ConfigError(msg)
+            description = "\n".join(str(path / PACKAGE_CONFIG_FILENAME) for path in cycle)
+            msg = f"Package dependency cycle\n{description}"
+            raise ConfigError(msg, context=str(active[-1] / PACKAGE_CONFIG_FILENAME))
 
         if package_directory in completed:
             return
@@ -150,11 +168,9 @@ def load_package_graph(
         existing_directory = package_names.get(name_key)
 
         if existing_directory is not None and existing_directory != package_directory:
-            msg = (
-                f"Package name {config.name!r} is declared by both "
-                f"{existing_directory} and {package_directory}"
-            )
-            raise ConfigError(msg)
+            previous = existing_directory / PACKAGE_CONFIG_FILENAME
+            msg = f"Duplicate package name {config.name!r}\nFirst declared at {previous}"
+            raise ConfigError(msg, context=str(package_directory / PACKAGE_CONFIG_FILENAME))
 
         package_names[name_key] = package_directory
         active.append(package_directory)

@@ -1,9 +1,6 @@
 from typing import TYPE_CHECKING, Self
 
-from willow_package_builder.compiler.semantics.reference_database import (
-    BUILTIN_CAST_TYPES,
-    PRIMITIVE_TYPES,
-)
+from willow_package_builder.compiler.semantics.reference_database import BUILTIN_CAST_TYPES
 from willow_package_builder.compiler.semantics.types import TypeCategory
 from willow_package_builder.compiler.syntax.declarations import OperatorCategory, TypeReference
 from willow_package_builder.compiler.syntax.expressions import (
@@ -52,7 +49,7 @@ from willow_package_builder.compiler.syntax.statements import (
     SwitchStatement,
     WhileStatement,
 )
-from willow_package_builder.logging import CompilationError, SourceLocation, declaration_context
+from willow_package_builder.logging import SourceLocation, error_context
 from willow_package_builder.upackage import FName, ReferencePath
 
 from .declaration_syntax_parser import DeclarationSyntaxParser
@@ -112,8 +109,8 @@ class FunctionParser(DeclarationSyntaxParser):
             case TokenCategory.FLOAT:
                 value = float(token)
             case _:
-                msg = f"Expected a numeric vector component at {token.line}:{token.column}"
-                raise CompilationError(msg)
+                msg = f"Expected: numeric vector component; received: {token}"
+                raise self._error(msg, token)
 
         self.advance()
         return -value if negative else value
@@ -157,8 +154,8 @@ class FunctionParser(DeclarationSyntaxParser):
                         literal = self.advance()
                         path = str(literal)[1:-1]
                         if not path or "\\" in path or any(not part for part in path.split(".")):
-                            msg = f"Invalid class literal at {literal.line}:{literal.column}"
-                            raise CompilationError(msg)
+                            msg = "Invalid class literal"
+                            raise self._error(msg, literal)
 
                         return ClassLiteralExpression(ReferencePath(path))
 
@@ -190,8 +187,11 @@ class FunctionParser(DeclarationSyntaxParser):
                             arguments = self.parse_call_arguments()
 
                         if len(arguments) > 3:  # noqa: PLR2004
-                            msg = "new accepts at most Outer, Name, and Flags"
-                            raise CompilationError(msg)
+                            msg = (
+                                "new accepts at most Outer, Name, and Flags\n"
+                                f"Expected: at most 3 arguments; received: {len(arguments)}"
+                            )
+                            raise self._error(msg, token)
 
                         arguments.extend([None] * (3 - len(arguments)))
                         outer, name, flags = arguments
@@ -221,7 +221,7 @@ class FunctionParser(DeclarationSyntaxParser):
                             if constant is not None:
                                 return constant
 
-                            member = resolver.resolve_bare_enum_member(token.fname)
+                            member = resolver.resolve_enum_value(token.fname)
                             if member is not None:
                                 return member
 
@@ -236,11 +236,9 @@ class FunctionParser(DeclarationSyntaxParser):
                 value = str(token)[1:-1]
 
                 if "\\" in value:
-                    msg = (
-                        "String escape decoding is not implemented yet "
-                        f"at {token.line}:{token.column}"
-                    )
-                    raise NotImplementedError(msg)
+                    with error_context(location=SourceLocation(token.line, token.column)):
+                        msg = "String escape decoding is not implemented yet"
+                        raise NotImplementedError(msg)
 
                 return StringExpression(value)
 
@@ -249,8 +247,9 @@ class FunctionParser(DeclarationSyntaxParser):
                 value = str(token)[1:-1]
 
                 if "\\" in value:
-                    msg = f"Name literal escapes are not implemented at {token.line}:{token.column}"
-                    raise NotImplementedError(msg)
+                    with error_context(location=SourceLocation(token.line, token.column)):
+                        msg = "Name literal escapes are not implemented"
+                        raise NotImplementedError(msg)
 
                 return NameExpression(FName(value))
 
@@ -262,8 +261,8 @@ class FunctionParser(DeclarationSyntaxParser):
             self.expect(Punctuation.RIGHT_PAREN)
             return expression
 
-        msg = f"Expected expression, got {token} at {token.line}:{token.column}"
-        raise CompilationError(msg)
+        msg = f"Expected: expression; received: {token}"
+        raise self._error(msg, token)
 
     def parse_expression(
         self, maximum_precedence: int | None = None, *, enum_hint: ReferencePath | None = None
@@ -281,7 +280,7 @@ class FunctionParser(DeclarationSyntaxParser):
             and self.peek(1)
             not in (Punctuation.DOT, Punctuation.LEFT_PAREN, Punctuation.LEFT_BRACKET)
         ):
-            member = resolver.resolve_enum_member_hint(self.peek().fname, enum_hint)
+            member = resolver.resolve_enum_value(self.peek().fname, expected_enum=enum_hint)
 
         if member is None:
             left = self.parse_unary_expression()
@@ -334,6 +333,7 @@ class FunctionParser(DeclarationSyntaxParser):
         return declarations
 
     def parse_statement_branch(self) -> list[Statement]:
+        opening = self.peek()
         if not self.match(Punctuation.LEFT_BRACE):
             return [self.parse_statement()]
 
@@ -343,8 +343,8 @@ class FunctionParser(DeclarationSyntaxParser):
             token = self.peek()
 
             if token.category is TokenCategory.EOF:
-                msg = f"Unterminated statement block at {token.line}:{token.column}"
-                raise CompilationError(msg)
+                msg = "Unterminated statement block"
+                raise self._error(msg, opening)
 
             statements.append(self.parse_statement())
 
@@ -379,7 +379,7 @@ class FunctionParser(DeclarationSyntaxParser):
 
             if token.category is TokenCategory.EOF:
                 msg = "Unterminated switch statement"
-                raise CompilationError(msg, SourceLocation(start.line, start.column))
+                raise self._error(msg, start)
 
             if self.match(ScriptKeywords.CASE):
                 value = self.parse_expression(enum_hint=enum_hint)
@@ -391,7 +391,7 @@ class FunctionParser(DeclarationSyntaxParser):
             if self.match(ScriptKeywords.DEFAULT):
                 if has_default:
                     msg = "Switch statement has multiple default labels"
-                    raise CompilationError(msg, location)
+                    raise self._error(msg, token)
 
                 self.expect(Punctuation.COLON)
                 has_default = True
@@ -401,7 +401,7 @@ class FunctionParser(DeclarationSyntaxParser):
 
             if current_case is None:
                 msg = "Expected case or default label in switch"
-                raise CompilationError(msg, location)
+                raise self._error(msg, token)
 
             current_case.statements.extend(self.parse_statement_branch())
 
@@ -432,11 +432,12 @@ class FunctionParser(DeclarationSyntaxParser):
 
     def parse_foreach_statement(self) -> ForeachStatement:
         self.expect(ScriptKeywords.FOREACH)
+        iterator_token = self.peek()
         iterator = self.parse_postfix_expression()
 
         if not isinstance(iterator, CallExpression):
             msg = "Expected an iterator call after foreach"
-            raise CompilationError(msg)
+            raise self._error(msg, iterator_token)
 
         return ForeachStatement(iterator, self.parse_statement_branch())
 
@@ -475,11 +476,8 @@ class FunctionParser(DeclarationSyntaxParser):
         t = token
         match t:
             case ScriptKeywords.LOCAL:
-                msg = (
-                    "Local declarations must precede executable statements "
-                    f"at {token.line}:{token.column}"
-                )
-                raise CompilationError(msg)
+                msg = "Local declarations must precede executable statements"
+                raise self._error(msg, token)
 
             case ScriptKeywords.SWITCH:
                 return self.parse_switch_statement()
@@ -544,7 +542,8 @@ class FunctionParser(DeclarationSyntaxParser):
             if scope.state_name is not None:
                 path += scope.state_name
 
-            with declaration_context(path + scope.function.name, location):
+            source = resolver.context.loader.source_path(scope.class_path)
+            with error_context(source=source, location=location):
                 statement = self._parse_statement()
 
         statement.location = location
@@ -642,7 +641,8 @@ class FunctionParser(DeclarationSyntaxParser):
                     VariableModifier.CONST
                 ):
                     self.expect(Punctuation.DOT)
-                    name = self.expect_identifier().fname
+                    name_token = self.expect_identifier()
+                    name = name_token.fname
 
                     owner = resolver.resolve_declared_type(
                         TypeReference(expression.path), resolver.scope.class_path
@@ -650,41 +650,29 @@ class FunctionParser(DeclarationSyntaxParser):
                     path = owner.declaration_path
                     if path is None:
                         msg = f"Constant owner {owner} has no declaration path"
-                        raise CompilationError(msg)
+                        raise self._error(msg, name_token)
 
                     constant = resolver.resolve_numeric_constant(name, class_path=path)
                     if constant is None:
                         msg = f"Unknown constant {path}.{name}"
-                        raise CompilationError(msg)
+                        raise self._error(msg, name_token)
 
                     expression = constant
                     continue
 
-                if isinstance(expression, ClassLiteralExpression) and self.match(
-                    ScriptKeywords.ENUM
-                ):
-                    literal = self.peek()
-                    if literal.category is not TokenCategory.NAME:
-                        msg = f"Expected a quoted enum name at {literal.line}:{literal.column}"
-                        raise CompilationError(msg)
-
-                    self.advance()
-                    enum_name = str(literal)[1:-1]
-                    if not enum_name or "\\" in enum_name or "." in enum_name:
-                        msg = f"Invalid enum name at {literal.line}:{literal.column}"
-                        raise CompilationError(msg)
-
-                    self.expect(Punctuation.DOT)
-                    member_name = self.expect_identifier().fname
-                    expression = resolver.resolve_class_enum_member(
-                        expression.path, FName(enum_name), member_name
-                    )
-                    continue
-
                 name = self.expect_identifier().fname
 
-                if isinstance(expression, IdentifierExpression):
-                    member = resolver.resolve_qualified_enum_member(expression.name, name)
+                parts: list[FName] = []
+                current = expression
+
+                while isinstance(current, MemberExpression):
+                    parts.append(current.name)
+                    current = current.object
+
+                if isinstance(current, IdentifierExpression):
+                    parts.append(current.name)
+                    enum_reference = ReferencePath(list(reversed(parts)))
+                    member = resolver.resolve_enum_value(ReferencePath(name, enum_reference))
                     if member is not None:
                         expression = member
                         continue
@@ -695,6 +683,7 @@ class FunctionParser(DeclarationSyntaxParser):
             if self.peek() == Punctuation.LEFT_PAREN:
                 if not allow_calls:
                     return expression
+                call_token = self.peek()
                 arguments = self.parse_call_arguments()
 
                 if isinstance(expression, IdentifierExpression) and (
@@ -702,8 +691,11 @@ class FunctionParser(DeclarationSyntaxParser):
                     or resolver.is_object_cast_target(expression.name)
                 ):
                     if len(arguments) != 1 or (operand := arguments[0]) is None:
-                        msg = f"{target}(...) requires exactly one argument"
-                        raise CompilationError(msg)
+                        msg = (
+                            f"{target}(...) has an invalid argument count\n"
+                            f"Expected: 1; received: {len(arguments)}"
+                        )
+                        raise self._error(msg, call_token)
 
                     expression = CastExpression(TypeReference(target), operand)
 
@@ -774,7 +766,7 @@ class FunctionParser(DeclarationSyntaxParser):
 
         token = self.peek()
         if token.category is not TokenCategory.EOF:
-            msg = f"Unexpected token {token} after parameter default at {token.line}:{token.column}"
-            raise CompilationError(msg)
+            msg = f"Unexpected token after parameter default: {token}"
+            raise self._error(msg, token)
 
         return expression

@@ -21,6 +21,7 @@ class BuildArguments(Protocol):
     log_objects: bool
     force: bool
     re_cache: bool
+    allow_unknown_internal_references: bool
 
     warnings: WarningAction
     ignore_warning: list[WarningCode]
@@ -92,7 +93,15 @@ def main() -> None:
     parser.add_argument(
         "--log-objects", action="store_true", help="Log each top-level object as it is built"
     )
-    args = cast("BuildArguments", parser.parse_args())  # pyright: ignore[reportInvalidCast]
+    parser.add_argument(
+        "--allow-unknown-internal-references",
+        action="store_true",
+        help=(
+            "Allow unresolved references inside locally defined packages "
+            "to be imported as external objects"
+        ),
+    )
+    args = cast("BuildArguments", parser.parse_args())
 
     conflicting = set(args.ignore_warning) & set(args.error_warning)
 
@@ -117,6 +126,7 @@ def main() -> None:
                 log_objects=args.log_objects,
                 force=args.force,
                 re_cache=args.re_cache,
+                allow_unknown_internal_references=args.allow_unknown_internal_references,
             ),
         )
 

@@ -9,12 +9,15 @@ from typing import TYPE_CHECKING, TextIO, overload
 
 from willow_package_builder.build_settings import get_build_settings
 
+from . import SourceLocation
 from .diagnostics import (
     CompilationError,
+    ErrorContextFrame,
     PackageBuilderError,
-    UnsupportedFeatureError,
     WarningAction,
     WarningCode,
+    _error_context_stack,
+    _format_context_frames,
 )
 
 if TYPE_CHECKING:
@@ -73,18 +76,21 @@ class Logger:
         column: int = 0,
     ) -> None:
         action = self.warning_actions.get(code, WarningAction.WARN)
+        if action is WarningAction.IGNORE:
+            return
 
+        frames = _error_context_stack.get()
         if source is not None:
-            message = f"{source}: {message} at {line}:{column}"
+            location = SourceLocation(line, column) if line > 0 and column > 0 else None
+            frames = (*frames, ErrorContextFrame(source=source, location=location))
 
-        match action:
-            case WarningAction.IGNORE:
-                return
-            case WarningAction.WARN:
-                self._log(f"warning [{code.value}]: {message}", sys.stderr, LogPrefix.WARN)
-            case WarningAction.ERROR:
-                msg = f"[{code.value}]: {message}"
-                raise CompilationError(msg)
+        if action is WarningAction.ERROR:
+            msg = f"[{code.value}]\n{message}"
+            raise CompilationError(msg, frames=frames)
+
+        lines = _format_context_frames(frames)
+        lines.append(f"warning [{code.value}]: {message}")
+        self._log("\n".join(lines), sys.stderr, LogPrefix.WARN)
 
     def info(self, message: str) -> None:
         self._log(message, sys.stdout, LogPrefix.INFO)
@@ -95,7 +101,7 @@ class Logger:
 
         try:
             yield
-        except (PackageBuilderError, UnsupportedFeatureError) as error:
+        except PackageBuilderError as error:
             self._log(f"{type(error).__name__}: {error}", sys.stderr, LogPrefix.ERROR)
             if get_build_settings().debug:
                 self._log_to_file(traceback.format_exc(), LogPrefix.ERROR)
@@ -123,7 +129,10 @@ def warn(
         msg = "No compiler logger is active."
         raise RuntimeError(msg)
 
-    logger.warning(code, message, source, line, column)  # pyright: ignore[reportArgumentType]
+    if source is None:
+        logger.warning(code, message)
+    else:
+        logger.warning(code, message, source, line, column)
 
 
 def info(message: str):

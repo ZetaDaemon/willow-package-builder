@@ -3,9 +3,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from willow_package_builder.bytecode import (
-    UINT16_MAX,
     Bytecode,
-    BytecodeJump,
     BytecodeLabel,
     BytecodeName,
     BytecodeReference,
@@ -74,11 +72,7 @@ from willow_package_builder.compiler.syntax.statements import (
     WhileStatement,
 )
 from willow_package_builder.games import get_game
-from willow_package_builder.logging import (
-    CompilationError,
-    UnknownPropertyError,
-    declaration_context,
-)
+from willow_package_builder.logging import CompilationError, UnknownPropertyError, error_context
 from willow_package_builder.payloads.property_payloads import UArrayPropertyPayload
 from willow_package_builder.upackage import (
     CORE_FUNCTION_PATH,
@@ -1092,9 +1086,9 @@ class FunctionEmitter:
 
     def emit_statement(self, statement: Statement) -> Bytecode:
         scope = self.resolver.scope
-        path = scope.class_path + scope.function.name
+        source = self.resolver.context.loader.source_path(scope.class_path)
 
-        with declaration_context(path, statement.location):
+        with error_context(source=source, location=statement.location):
             return self._emit_statement(statement)
 
     def emit_body(self, function: PreparedFunction) -> Bytecode:

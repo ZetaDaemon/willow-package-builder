@@ -16,11 +16,7 @@ from willow_package_builder.compiler.syntax.declarations import (
 from willow_package_builder.compiler.syntax.lexer import TokenCategory
 from willow_package_builder.compiler.syntax.modifiers import ParameterModifier
 from willow_package_builder.compiler.syntax.punctuation import Operator
-from willow_package_builder.logging import (
-    CompilationError,
-    UnknownPropertyError,
-    declaration_context,
-)
+from willow_package_builder.logging import CompilationError, UnknownPropertyError, error_context
 from willow_package_builder.package_config import PackageConfig, collect_visible_packages
 from willow_package_builder.upackage import (
     CORE_INTERFACE_PATH,
@@ -43,6 +39,7 @@ from .types import ResolvedType, TypeCategory
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
+    from pathlib import Path
 
     from willow_package_builder.compiler.syntax.keyword import Keyword
 
@@ -99,6 +96,8 @@ class ReferenceDatabase:
     intrinsics: dict[ReferencePath, IntrinsicDefinition] = field(
         default_factory=lambda: dict(INTRINSICS)
     )
+    reference_packages: frozenset[FName] = field(default_factory=frozenset, kw_only=True)
+    source_paths: dict[ReferencePath, Path] = field(default_factory=dict, init=False, repr=False)
 
     _parent_cache: dict[ReferencePath, ReferencePath | None] | None = field(
         default=None, init=False, repr=False
@@ -248,7 +247,7 @@ class ReferenceDatabase:
                 parents[class_path] = None
                 continue
 
-            with declaration_context(class_path, declaration.location):
+            with error_context(source=self.source_paths[class_path], location=declaration.location):
                 parent_path, _ = self.resolve_class(
                     parent_name, config.name, visibility[package_key]
                 )
@@ -275,7 +274,11 @@ class ReferenceDatabase:
                 cycle = [*active[start:], class_path]
                 description = " -> ".join([str(c) for c in cycle])
                 msg = f"Inheritance cycle: {description}"
-                raise CompilationError(msg)
+                raise CompilationError(
+                    msg,
+                    location=self.classes[class_path].location,
+                    context=str(self.source_paths[class_path]),
+                )
 
             if class_path not in self.classes:
                 msg = f"Unknown class in inheritance graph: {class_path}"
@@ -283,7 +286,11 @@ class ReferenceDatabase:
 
             if class_path not in parents:
                 msg = f"Missing parent resolution for {class_path}"
-                raise CompilationError(msg)
+                raise CompilationError(
+                    msg,
+                    location=self.classes[class_path].location,
+                    context=str(self.source_paths[class_path]),
+                )
 
             active.append(class_path)
             active_set.add(class_path)
@@ -292,7 +299,11 @@ class ReferenceDatabase:
                 parent = parents[class_path]
 
                 if parent is not None:
-                    visit(parent)
+                    with error_context(
+                        source=self.source_paths[class_path],
+                        location=self.classes[class_path].location,
+                    ):
+                        visit(parent)
             finally:
                 active.pop()
                 active_set.remove(class_path)
@@ -319,7 +330,9 @@ class ReferenceDatabase:
 
             if current not in parents:
                 msg = f"Missing parent resolution for {current}"
-                raise CompilationError(msg)
+                raise CompilationError(
+                    msg, location=declaration.location, context=str(self.source_paths[current])
+                )
 
             yield current, declaration
             current = parents[current]
@@ -475,6 +488,23 @@ class ReferenceDatabase:
             )
 
             if member_type is not None:
+                if (
+                    member_type.category is TypeCategory.ENUM
+                    and current_package not in self.reference_packages
+                ):
+                    path = member_type.declaration_path
+                    if path is None:
+                        msg = f"Enum {name} has no declaration path"
+                        raise ValueError(msg)
+
+                    owner, enum_name = path.split(require_outer=True)
+                    msg = (
+                        f"Enum {enum_name} is declared on {owner}; "
+                        f"use {owner.name}.{enum_name} "
+                        f"or {path} outside that class hierarchy"
+                    )
+                    raise CompilationError(msg)
+
                 return member_type
 
         elif name not in self.classes and name not in self.intrinsics:

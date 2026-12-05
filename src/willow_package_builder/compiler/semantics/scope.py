@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from willow_package_builder.logging import CompilationError, WarningCode, warn
+from willow_package_builder.logging import CompilationError, WarningCode, warn, UnknownPropertyError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -87,7 +87,11 @@ class FunctionScope:
         if cached is not None:
             return cached
 
-        member = self.references.resolve_variable(self.class_path, name, self.parents)
+        try:
+            member = self.references.resolve_variable(self.class_path, name, self.parents)
+        except UnknownPropertyError as error:
+            msg = f"Unknown identifier {name}"
+            raise UnknownPropertyError(msg) from error
         symbol = VariableSymbol(VariableCategory.INSTANCE, member.owner_class, member.declaration)
         self._instance_variables[name] = symbol
         return symbol

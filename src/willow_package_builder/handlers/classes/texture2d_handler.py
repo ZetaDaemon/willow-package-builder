@@ -10,7 +10,7 @@ from PIL import Image
 
 from willow_package_builder.compiler.semantics.types import ResolvedType, TypeCategory
 from willow_package_builder.games import TargetGame
-from willow_package_builder.logging import ObjectDefinitionError
+from willow_package_builder.logging import ObjectDefinitionError, error_context
 from willow_package_builder.upackage import NONE_NAME, FName, ReferencePath
 
 from .class_handler import ClassHandler
@@ -103,33 +103,39 @@ class Texture2DHandler(ClassHandler[Texture2DFields]):
             msg = "Experimental texture handling supports Texture2D itself, not native subclasses"
             raise NotImplementedError(msg)
 
-        if SOURCE_NAME not in self.definition.properties:
-            msg = f"{self.definition.source}: Texture2D requires Source"
-            raise ObjectDefinitionError(msg)
-        source_name = self.reference.Source
-        if not source_name:
-            msg = f"{self.definition.source}: Source must be an image filename"
-            raise ObjectDefinitionError(msg)
-        source = self.object_reference.request_asset(source_name)
+        with error_context(field=str(SOURCE_NAME)):
+            if SOURCE_NAME not in self.definition.properties:
+                msg = "Texture2D requires Source"
+                raise ObjectDefinitionError(msg)
 
-        try:
-            with Image.open(source) as image:
-                width, height = image.size
-                if any(
-                    dimension < 1
-                    or dimension > MAX_EXPERIMENTAL_DIMENSION
-                    or dimension & (dimension - 1)
-                    for dimension in (width, height)
-                ):
-                    msg = (
-                        f"{source}: Experimental textures require power-of-two dimensions "
-                        f"between 1 and {MAX_EXPERIMENTAL_DIMENSION}; got {width}x{height}"
-                    )
-                    raise ObjectDefinitionError(msg)
-                self._pixels = image.convert("RGBA").tobytes("raw", "BGRA")
-        except OSError as error:
-            msg = f"{source}: Cannot read texture image: {error}"
-            raise ObjectDefinitionError(msg) from error
+            source_name = self.reference.Source
+            if not source_name:
+                msg = "Source must be an image filename"
+                raise ObjectDefinitionError(msg)
+
+            source = self.object_reference.request_asset(source_name)
+
+            with error_context(source=source):
+                try:
+                    with Image.open(source) as image:
+                        width, height = image.size
+                        if any(
+                            dimension < 1
+                            or dimension > MAX_EXPERIMENTAL_DIMENSION
+                            or dimension & (dimension - 1)
+                            for dimension in (width, height)
+                        ):
+                            msg = (
+                                "Experimental textures require power-of-two dimensions\n"
+                                f"Expected: 1–{MAX_EXPERIMENTAL_DIMENSION} per dimension; "
+                                f"received: {width}x{height}"
+                            )
+                            raise ObjectDefinitionError(msg)
+
+                        self._pixels = image.convert("RGBA").tobytes("raw", "BGRA")
+                except OSError as error:
+                    msg = f"Cannot read texture image\n{error}"
+                    raise ObjectDefinitionError(msg) from error
 
         self._width = width
         self._height = height

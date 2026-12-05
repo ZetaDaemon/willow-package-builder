@@ -1,4 +1,30 @@
 # Changelog
+## [0.13]
+### Additions
+- Support file-local UnrealScript macros, including parameter substitution,
+  nested expansion, and multiline definitions.
+- Resolve object references across required UPKs, including objects sharing
+  a logical package with objects in the current UPK.
+- Add --allow-unknown-internal-references to permit unresolved references
+  within logical packages defined by the current UPK.
+
+### Changes
+- Consolidate enum value resolution and enforce enum qualification rules
+  for compiled classes while allowing resolvable shorthand in reference dumps.
+- Replace the class-literal enum access syntax with enum-qualified members.
+- Format diagnostics using nested error contexts and clickable
+  file:line:column source locations.
+- Locate YAML errors at the relevant field or array element.
+- Preserve source context through handlers, property building, and serialization.
+- Cache object inventories alongside build fingerprints so skipped dependencies
+  remain available for reference resolution.
+
+### Fixes
+- Allow class-level overrides to differ in their simulated modifier.
+- Preserve literal backticks inside quoted UnrealScript text during preprocessing.
+- Skip native properties when discovering fields requiring object instancing.
+- Report expected definition and handler failures without an unexpected traceback.
+
 ## [0.12]
 ### Additions
 - Support vector and rotator conversions to string, including coercion

@@ -2,14 +2,11 @@ from abc import ABC
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from willow_package_builder.compiler.syntax.declarations import TypeReference
-from willow_package_builder.upackage import ReferencePath
-
 if TYPE_CHECKING:
-    from willow_package_builder.compiler.syntax.declarations import OperatorCategory
+    from willow_package_builder.compiler.syntax.declarations import OperatorCategory, TypeReference
     from willow_package_builder.compiler.syntax.keyword import Keyword
     from willow_package_builder.compiler.syntax.punctuation import Operator
-    from willow_package_builder.upackage import FName
+    from willow_package_builder.upackage import FName, ReferencePath
 
 
 class Expression(ABC):

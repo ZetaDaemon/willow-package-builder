@@ -3,11 +3,23 @@ from __future__ import annotations
 import re
 import struct
 from abc import ABC, abstractmethod
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import IntFlag
-from typing import Annotated, Literal, overload, override
+from typing import TYPE_CHECKING, Literal, overload, override
 from uuid import UUID, uuid4
 from warnings import deprecated
+
+from willow_package_builder.logging import (
+    ObjectDefinitionError,
+    SourceLocation,
+    ValueBuildError,
+    error_context,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Mapping
+    from pathlib import Path
 
 PACKAGE_SIGNATURE = 0x9E2A83C1
 
@@ -384,10 +396,13 @@ class UObject:
     archetype: ReferencePath = field(default_factory=ReferencePath)
 
     payload: ObjectPayload | None = None
-
     dependencies: list[ReferencePath] = field(default_factory=list)
-
     export_flags: ExportFlags = ExportFlags.NONE
+    source: Path | None = field(default=None, kw_only=True, repr=False)
+    source_location: SourceLocation | None = field(default=None, kw_only=True, repr=False)
+    source_locations: Mapping[tuple[str | int, ...], SourceLocation] | None = field(
+        default=None, kw_only=True, repr=False
+    )
 
     def serialize(self, package: Package, payload_size: int, payload_offset: int) -> bytes:
         """Convert to bytes."""
@@ -558,15 +573,28 @@ class Package:
         payloads: list[bytes] = []
 
         for obj in self._exports:
-            if obj.payload is None:
-                msg = f"Object has no payload: {obj.reference()}"
-                raise ValueError(msg)
+            err_context = (
+                error_context(
+                    source=obj.source,
+                    location=obj.source_location,
+                    source_locations=obj.source_locations,
+                )
+                if obj.source is not None
+                else nullcontext()
+            )
 
-            try:
-                payload = obj.payload.serialize_at(self, data_offset)
-            except ValueError as error:
-                msg = f"Failed to serialize {obj.reference()}: {error}"
-                raise ValueError(msg) from error
+            with err_context, error_context(label=f"Serializing object {obj.reference()}"):
+                if obj.payload is None:
+                    msg = f"Object has no payload: {obj.reference()}"
+                    raise ValueError(msg)
+
+                try:
+                    payload = obj.payload.serialize_at(self, data_offset)
+                except ValueBuildError as error:
+                    msg = error.args[0]
+                    raise ObjectDefinitionError(
+                        msg, location=error.location, context=error.context, frames=error.frames
+                    ) from error
 
             payloads.append(payload)
 
@@ -749,6 +777,10 @@ class Package:
             class_name = class_object.name
 
         return f"{class_name}'{self.object_path(obj)}'"
+
+    def iter_exports(self) -> Iterator[UObject]:
+        """Iterate over this package's exported objects."""
+        yield from self._exports
 
 
 def serialize_fstring(value: str | ReferencePath | Name) -> bytes:

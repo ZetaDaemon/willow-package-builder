@@ -5,12 +5,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Self, override
 
 from willow_package_builder.games import get_game
-from willow_package_builder.upackage import FName
 
 from .opcode import Opcode, Opcodes
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+
+    from willow_package_builder.upackage import FName
 
     from .upackage import Package, ReferencePath
 
@@ -250,7 +251,7 @@ class Bytecode:
                 self.parts.append(other)
 
             case _:
-                return NotImplemented  # pyright: ignore[reportUnreachable]
+                return NotImplemented
 
         return self
 

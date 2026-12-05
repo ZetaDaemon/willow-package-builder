@@ -1,8 +1,8 @@
-from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from pathlib import Path
 
     from willow_package_builder.upackage import FName, ReferencePath
 

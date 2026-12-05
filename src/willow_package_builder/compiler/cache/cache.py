@@ -6,19 +6,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from willow_package_builder.build_settings import get_build_settings
-from willow_package_builder.compiler.source import decode_source
+from willow_package_builder.compiler.source import tokenize_source
 from willow_package_builder.compiler.syntax.declarations import ClassDeclaration
-from willow_package_builder.compiler.syntax.lexer import Lexer
 from willow_package_builder.compiler.syntax.parser import DeclarationParser
-from willow_package_builder.logging import CompilationError, info
+from willow_package_builder.logging import error_context, info
 
 if TYPE_CHECKING:
+    from willow_package_builder.compiler.semantics.reference_database import ReferenceDatabase
     from willow_package_builder.package_config import PackageConfig
     from willow_package_builder.upackage import FName
 
 
-CLASS_CACHE_SCHEMA_VERSION = 22
-DECLARATION_PARSER_VERSION = 18
+CLASS_CACHE_SCHEMA_VERSION = 24
+DECLARATION_PARSER_VERSION = 21
 
 
 @dataclass
@@ -33,7 +33,7 @@ class CachedClass:
 
     _: KW_ONLY
 
-    includes_body_tokens: bool
+    reference_only: bool
 
 
 def write_cached_class(path: Path, cached: CachedClass) -> None:
@@ -54,8 +54,9 @@ def read_cached_class(path: Path) -> CachedClass:
 
 
 def load_or_parse_class(
-    config: PackageConfig, source_path: Path, *, include_body_tokens: bool
+    config: PackageConfig, source_path: Path, references: ReferenceDatabase
 ) -> CachedClass:
+    reference_only = config.name in references.reference_packages
     source_path = source_path.resolve()
     relative_path = source_path.relative_to(config.directory)
 
@@ -86,32 +87,23 @@ def load_or_parse_class(
         and cached.package_name == config.name
         and cached.source_path == relative_path
         and cached.source_hash == source_hash
-        and isinstance(cached.declaration, ClassDeclaration)  # pyright: ignore[reportUnnecessaryIsInstance]
-        and (not include_body_tokens or cached.includes_body_tokens)
+        and isinstance(cached.declaration, ClassDeclaration)
+        and cached.reference_only == reference_only
     ):
         return cached
 
-    if include_body_tokens:
-        info(f"Parsing class {config.name}.{source_path.stem}")
-    else:
+    if reference_only:
         info(f"Parsing reference class {config.name}.{source_path.stem}")
-    source = decode_source(source_bytes, source_path)
+    else:
+        info(f"Parsing class {config.name}.{source_path.stem}")
 
-    try:
-        declaration = DeclarationParser(Lexer(source).tokenize()).parse_class_declaration(
-            include_body_tokens=include_body_tokens
-        )
-    except CompilationError as error:
-        if error.context is None:
-            error.context = str(source_path)
-        raise
+    with error_context(source=source_path):
+        declaration = DeclarationParser(
+            tokenize_source(source_bytes, source_path), references, config.name
+        ).parse_class_declaration()
 
     cached = CachedClass(
-        config.name,
-        relative_path,
-        source_hash,
-        declaration,
-        includes_body_tokens=include_body_tokens,
+        config.name, relative_path, source_hash, declaration, reference_only=reference_only
     )
 
     write_cached_class(cache_path, cached)

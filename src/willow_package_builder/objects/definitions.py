@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from willow_package_builder.handlers.classes.class_handler import ClassHandler
+    from willow_package_builder.logging import SourceLocation
     from willow_package_builder.upackage import FName
 
 
@@ -64,3 +65,7 @@ class ObjectDefinition(Definition):
 
     _: KW_ONLY
     yaml_root: ReferencePath | None = field(default=None, kw_only=True)
+    location: SourceLocation | None = None
+    source_locations: dict[tuple[str | int, ...], SourceLocation] = field(
+        default_factory=dict, repr=False
+    )

@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 from willow_package_builder.compiler.syntax.declarations import (
     ClassDeclaration,
     ClassModifier,
@@ -23,19 +25,43 @@ from willow_package_builder.compiler.syntax.modifiers import (
 )
 from willow_package_builder.compiler.syntax.parser.defaults_parser import DefaultsParser
 from willow_package_builder.compiler.syntax.punctuation import Operator, Punctuation
-from willow_package_builder.logging import CompilationError, SourceLocation, WarningCode, warn
+from willow_package_builder.logging import (
+    CompilationError,
+    SourceLocation,
+    WarningCode,
+    error_context,
+    warn,
+)
 from willow_package_builder.upackage import FName
 
 from .declaration_syntax_parser import DeclarationSyntaxParser
 
+if TYPE_CHECKING:
+    from willow_package_builder.compiler.semantics.reference_database import ReferenceDatabase
+
 
 class DeclarationParser(DeclarationSyntaxParser):
+    references: ReferenceDatabase
+    package_name: FName
+
+    def __init__(
+        self, tokens: list[Token], references: ReferenceDatabase, package_name: FName
+    ) -> None:
+        super().__init__(tokens)
+        self.references = references
+        self.package_name = package_name
+
+    @property
+    def reference_only(self) -> bool:
+        """Whether this source belongs to a reference-only package."""
+        return self.package_name in self.references.reference_packages
+
     def parse_class_header(self) -> ClassDeclaration:
         start = self.expect_identifier()
 
         if start not in (ScriptKeywords.CLASS, ScriptKeywords.INTERFACE):
-            msg = f"Expected class or interface, got {start} at {start.line}:{start.column}"
-            raise CompilationError(msg)
+            msg = f"Expected: class or interface; received: {start}"
+            raise self._error(msg, start)
 
         is_interface = start == ScriptKeywords.INTERFACE
         name = self.expect_identifier().fname
@@ -48,15 +74,15 @@ class DeclarationParser(DeclarationSyntaxParser):
             token = self.peek()
 
             if token.category is TokenCategory.EOF:
-                msg = f"Unterminated class header for {name!r}"
-                raise CompilationError(msg)
+                msg = f"Unterminated class header for {name}"
+                raise self._error(msg, start)
 
             token = self.expect_identifier()
 
             if token == ScriptKeywords.EXTENDS:
                 if parent is not None:
                     msg = "Class header declares extends more than once"
-                    raise CompilationError(msg)
+                    raise self._error(msg, token)
 
                 parent = self.parse_qualified_name()
                 continue
@@ -64,7 +90,7 @@ class DeclarationParser(DeclarationSyntaxParser):
             if token == ScriptKeywords.WITHIN:
                 if within is not None:
                     msg = "Class header declares within more than once"
-                    raise CompilationError(msg)
+                    raise self._error(msg, token)
 
                 within = self.parse_qualified_name()
                 continue
@@ -73,7 +99,7 @@ class DeclarationParser(DeclarationSyntaxParser):
                 modifier_name = ClassModifierName(token)
             except ValueError:
                 msg = f"Unrecognised class modifier {token}"
-                raise CompilationError(msg) from None
+                raise self._error(msg, token) from None
 
             arguments = None
 
@@ -92,7 +118,7 @@ class DeclarationParser(DeclarationSyntaxParser):
         )
 
     def parse_constant_declaration(self) -> ConstantDeclaration:
-        self.expect(VariableModifier.CONST)
+        start = self.expect(VariableModifier.CONST)
         name = self.expect_identifier().fname
         self.expect(Operator.EQUAL)
 
@@ -108,8 +134,8 @@ class DeclarationParser(DeclarationSyntaxParser):
             token = self.peek()
 
             if token.category is TokenCategory.EOF:
-                msg = f"Unterminated constant declaration for {name!r}"
-                raise CompilationError(msg)
+                msg = f"Unterminated constant declaration for {name}"
+                raise self._error(msg, start)
 
             if token == Punctuation.SEMICOLON and not closing_symbols:
                 self.advance()
@@ -123,26 +149,21 @@ class DeclarationParser(DeclarationSyntaxParser):
                 else:
                     if token in pairs.values():
                         if not closing_symbols or token != closing_symbols[-1]:
-                            msg = (
-                                f"Unexpected {token} in constant {name!r} "
-                                f"at {token.line}:{token.column}"
-                            )
-                            raise CompilationError(msg)
+                            msg = f"Unexpected {token} in constant {name}"
+                            raise self._error(msg, token)
 
                         closing_symbols.pop()
 
             value_tokens.append(self.advance())
 
         if not value_tokens:
-            msg = f"Constant {name!r} requires a value"
-            raise CompilationError(msg)
+            msg = f"Constant {name} requires a value"
+            raise self._error(msg, start)
 
         return ConstantDeclaration(name, tuple(value_tokens))
 
-    def parse_enum_declaration(
-        self, *, warn_explicit_sentinel: bool = True, allow_duplicate_members: bool = False
-    ) -> EnumDeclaration:
-        self.expect(ScriptKeywords.ENUM)
+    def parse_enum_declaration(self) -> EnumDeclaration:
+        start = self.expect(ScriptKeywords.ENUM)
         name = self.expect_identifier().fname
         opening = self.expect(Punctuation.LEFT_BRACE)
 
@@ -152,15 +173,15 @@ class DeclarationParser(DeclarationSyntaxParser):
             token = self.peek()
 
             if token.category is TokenCategory.EOF:
-                msg = f"Unterminated enum {name!r}, opened at {opening.line}:{opening.column}"
-                raise CompilationError(msg)
+                msg = f"Unterminated enum {name}"
+                raise self._error(msg, opening)
 
             member = self.expect_identifier()
             member_name = member.fname
 
-            if member_name in members and not allow_duplicate_members:
-                msg = f"Duplicate enum member {member} at {member.line}:{member.column}"
-                raise CompilationError(msg)
+            if member_name in members and not self.reference_only:
+                msg = f"Duplicate enum member {member}"
+                raise self._error(msg, member)
 
             members.append(member_name)
 
@@ -172,25 +193,27 @@ class DeclarationParser(DeclarationSyntaxParser):
         self.expect(Punctuation.SEMICOLON)
 
         if not members:
-            msg = f"Enum {name!r} must contain at least one member"
-            raise CompilationError(msg)
+            msg = f"Enum {name} must contain at least one member"
+            raise self._error(msg, start)
 
         prefix = str(members[0]).split("_", 1)[0]
         sentinel = FName(f"{prefix}_MAX")
 
         if members[-1] == sentinel:
-            if warn_explicit_sentinel:
+            if not self.reference_only:
                 warn(WarningCode.EXPLICIT_ENUM_SENTINEL, f"Explicit _MAX member in enum {name}")
 
             members.pop()
 
         if not members:
-            msg = f"Enum {name!r} has no non-sentinel members"
-            raise CompilationError(msg)
+            msg = f"Enum {name} has no non-sentinel members"
+            raise self._error(msg, start)
 
-        return EnumDeclaration(name, tuple(members))
+        return EnumDeclaration(
+            name, tuple(members), location=SourceLocation(start.line, start.column)
+        )
 
-    def parse_struct_declaration(self, *, reference_only: bool = False) -> StructDeclaration:
+    def parse_struct_declaration(self) -> StructDeclaration:
         start = self.expect(ScriptKeywords.STRUCT)
 
         modifiers: list[StructModifier] = []
@@ -215,8 +238,8 @@ class DeclarationParser(DeclarationSyntaxParser):
             token = self.peek()
 
             if token.category is TokenCategory.EOF:
-                msg = f"Unterminated struct {name!r}, opened at {opening.line}:{opening.column}"
-                raise CompilationError(msg)
+                msg = f"Unterminated struct {name}"
+                raise self._error(msg, opening)
 
             if self.match(Punctuation.SEMICOLON):
                 continue
@@ -227,16 +250,16 @@ class DeclarationParser(DeclarationSyntaxParser):
 
             if token == ScriptKeywords.STRUCT_DEFAULT_PROPERTIES:
                 if declaration.default_tokens is not None:
-                    msg = f"Struct {name!r} has multiple default blocks"
-                    raise CompilationError(msg)
+                    msg = f"Struct {name} has multiple default blocks"
+                    raise self._error(msg, token)
 
                 self.advance()
                 declaration.default_tokens = self.parse_braced_tokens()
-                self.parse_declared_defaults(declaration, reference_only=reference_only)
+                self.parse_declared_defaults(declaration)
                 continue
 
-            msg = f"Unsupported struct member {token} at {token.line}:{token.column}"
-            raise CompilationError(msg)
+            msg = f"Unsupported struct member {token}"
+            raise self._error(msg, token)
 
         self.expect(Punctuation.SEMICOLON)
         return declaration
@@ -275,8 +298,8 @@ class DeclarationParser(DeclarationSyntaxParser):
             token = self.peek()
 
             if token.category is TokenCategory.EOF:
-                msg = f"Unterminated parameter default at {token.line}:{token.column}"
-                raise CompilationError(msg)
+                msg = "Unterminated parameter default"
+                raise self._error(msg, token)
 
             if token.category is TokenCategory.SYMBOL:
                 if not closing_symbols and token in (Punctuation.COMMA, Punctuation.RIGHT_PAREN):
@@ -289,20 +312,16 @@ class DeclarationParser(DeclarationSyntaxParser):
                 else:
                     if token in pairs.values():
                         if not closing_symbols or token != closing_symbols[-1]:
-                            msg = (
-                                f"Unexpected {token} in parameter default "
-                                f"at {token.line}:{token.column}"
-                            )
-                            raise CompilationError(msg)
+                            msg = f"Unexpected {token} in parameter default"
+                            raise self._error(msg, token)
 
                         closing_symbols.pop()
 
             tokens.append(self.advance())
 
         if not tokens:
-            token = self.peek()
-            msg = f"Expected parameter default at {token.line}:{token.column}"
-            raise CompilationError(msg)
+            msg = "Expected parameter default"
+            raise self._error(msg, self.peek())
 
         return tuple(tokens)
 
@@ -345,7 +364,7 @@ class DeclarationParser(DeclarationSyntaxParser):
 
             self.expect(Punctuation.COMMA)
 
-    def parse_operator_declaration(self, *, include_body_tokens: bool) -> OperatorDeclaration:
+    def parse_operator_declaration(self) -> OperatorDeclaration:
         modifiers: list[FunctionModifier] = []
         native_index = None
         start = self.peek()
@@ -363,8 +382,8 @@ class DeclarationParser(DeclarationSyntaxParser):
         try:
             category = OperatorCategory(category_token)
         except ValueError:
-            msg = f"Expected operator declaration at {category_token.line}:{category_token.column}"
-            raise CompilationError(msg) from None
+            msg = f"Expected: operator declaration; received: {category_token}"
+            raise self._error(msg, category_token) from None
 
         precedence = None
         if category is OperatorCategory.BINARY:
@@ -376,22 +395,26 @@ class DeclarationParser(DeclarationSyntaxParser):
 
         name_token = self.peek()
         if name_token.category not in (TokenCategory.SYMBOL, TokenCategory.IDENTIFIER):
-            msg = f"Expected operator name at {name_token.line}:{name_token.column}"
-            raise CompilationError(msg)
+            msg = f"Expected: operator name; received: {name_token}"
+            raise self._error(msg, name_token)
 
         name_token = self.advance()
         parameters = self.parse_parameters()
 
         expected_count = 2 if category is OperatorCategory.BINARY else 1
         if len(parameters) != expected_count:
-            msg = f"{category} {name_token} requires {expected_count} parameters"
-            raise CompilationError(msg)
+            msg = (
+                f"{category} {name_token} has an invalid parameter count\n"
+                f"Expected: {expected_count}; received: {len(parameters)}"
+            )
+            raise self._error(msg, name_token)
 
         # Symbol operators such as + aren't identifier tokens
         operator_name = name_token.operator_name
         if operator_name is None:
-            msg = f"Expected an operator name, got {name_token}"
-            raise CompilationError(msg)
+            msg = f"Expected: operator name; received: {name_token}"
+            raise self._error(msg, name_token)
+
         declaration = OperatorDeclaration(
             operator_name,
             category,
@@ -409,7 +432,7 @@ class DeclarationParser(DeclarationSyntaxParser):
         opening = self.expect(Punctuation.LEFT_BRACE)
         declaration.has_body = True
 
-        if include_body_tokens:
+        if not self.reference_only:
             declaration.body_tokens = []
 
         depth = 1
@@ -418,11 +441,8 @@ class DeclarationParser(DeclarationSyntaxParser):
             token = self.advance()
 
             if token.category is TokenCategory.EOF:
-                msg = (
-                    f"Unterminated operator body for {name_token}, opened at "
-                    f"{opening.line}:{opening.column}"
-                )
-                raise CompilationError(msg)
+                msg = f"Unterminated operator body for {name_token}"
+                raise self._error(msg, opening)
 
             if token.category is TokenCategory.SYMBOL:
                 if token == Punctuation.LEFT_BRACE:
@@ -453,19 +473,17 @@ class DeclarationParser(DeclarationSyntaxParser):
         try:
             category = FunctionCategory(category_token)
         except ValueError:
-            msg = (
-                f"Expected function declaration, got {category_token} "
-                f"at {category_token.line}:{category_token.column}"
-            )
-            raise CompilationError(msg) from None
+            msg = f"Expected: function declaration; received: {category_token}"
+            raise self._error(msg, category_token) from None
 
+        first_type_token = self.peek()
         first_type = self.parse_type()
 
         if self.peek() == Punctuation.LEFT_PAREN:
             # No return type: the first identifier was the function name.
             if first_type.arguments or "." in str(first_type.name):
                 msg = "Function name must be an unqualified identifier"
-                raise CompilationError(msg)
+                raise self._error(msg, first_type_token)
 
             name = first_type.name.name
             return_type = None
@@ -485,7 +503,7 @@ class DeclarationParser(DeclarationSyntaxParser):
             location=SourceLocation(start.line, start.column),
         )
 
-    def parse_function_declaration(self, *, include_body_tokens: bool) -> FunctionDeclaration:
+    def parse_function_declaration(self) -> FunctionDeclaration:
         declaration = self.parse_function_header()
 
         # Declaration without a body.
@@ -495,7 +513,7 @@ class DeclarationParser(DeclarationSyntaxParser):
         opening = self.expect(Punctuation.LEFT_BRACE)
         declaration.has_body = True
 
-        if include_body_tokens:
+        if not self.reference_only:
             declaration.body_tokens = []
 
         depth = 1
@@ -504,11 +522,8 @@ class DeclarationParser(DeclarationSyntaxParser):
             token = self.advance()
 
             if token.category is TokenCategory.EOF:
-                msg = (
-                    f"Unterminated function body for {declaration.name!r}, "
-                    f"opened at {opening.line}:{opening.column}"
-                )
-                raise CompilationError(msg)
+                msg = f"Unterminated function body for {declaration.name}"
+                raise self._error(msg, opening)
 
             if token.category is TokenCategory.SYMBOL:
                 if token == Punctuation.LEFT_BRACE:
@@ -522,7 +537,7 @@ class DeclarationParser(DeclarationSyntaxParser):
 
         return declaration
 
-    def parse_class_declaration(self, *, include_body_tokens: bool) -> ClassDeclaration:
+    def parse_class_declaration(self) -> ClassDeclaration:
         declaration = self.parse_class_header()
 
         while self.peek().category is not TokenCategory.EOF:
@@ -537,18 +552,11 @@ class DeclarationParser(DeclarationSyntaxParser):
                 continue
 
             if token == ScriptKeywords.ENUM:
-                declaration.enums.append(
-                    self.parse_enum_declaration(
-                        warn_explicit_sentinel=include_body_tokens,
-                        allow_duplicate_members=not include_body_tokens,
-                    )
-                )
+                declaration.enums.append(self.parse_enum_declaration())
                 continue
 
             if token == ScriptKeywords.STRUCT:
-                declaration.structs.append(
-                    self.parse_struct_declaration(reference_only=not include_body_tokens)
-                )
+                declaration.structs.append(self.parse_struct_declaration())
                 continue
 
             if token == ScriptKeywords.VAR:
@@ -557,50 +565,42 @@ class DeclarationParser(DeclarationSyntaxParser):
 
             if token == ScriptKeywords.DEFAULT_PROPERTIES:
                 if declaration.default_tokens is not None:
-                    msg = f"Class {declaration.name!r} has multiple default blocks"
-                    raise CompilationError(msg)
+                    msg = f"Class {declaration.name} has multiple default blocks"
+                    raise self._error(msg, token)
 
                 self.advance()
                 declaration.default_tokens = self.parse_braced_tokens()
-                self.parse_declared_defaults(declaration, reference_only=not include_body_tokens)
+                self.parse_declared_defaults(declaration)
                 continue
 
             if token == ScriptKeywords.REPLICATION:
-                if include_body_tokens:
-                    msg = (
-                        f"Replication blocks are not implemented in "
-                        f"{declaration.name} at {token.line}:{token.column}"
-                    )
-                    raise NotImplementedError(msg)
+                if not self.reference_only:
+                    with error_context(location=SourceLocation(token.line, token.column)):
+                        msg = f"Replication blocks are not implemented in {declaration.name}"
+                        raise NotImplementedError(msg)
 
                 self.advance()
                 self.parse_braced_tokens()
                 continue
 
             if self.is_state_start():
-                declaration.states.append(
-                    self.parse_state_declaration(include_body_tokens=include_body_tokens)
-                )
+                declaration.states.append(self.parse_state_declaration())
                 continue
 
             # Check operators before functions: both can begin with native.
             if self.is_operator_start():
-                declaration.operators.append(
-                    self.parse_operator_declaration(include_body_tokens=include_body_tokens)
-                )
+                declaration.operators.append(self.parse_operator_declaration())
                 continue
 
             if (
                 self.peek_keyword_enum(FunctionModifier) is not None
                 or self.peek_keyword_enum(FunctionCategory) is not None
             ):
-                declaration.functions.append(
-                    self.parse_function_declaration(include_body_tokens=include_body_tokens)
-                )
+                declaration.functions.append(self.parse_function_declaration())
                 continue
 
-            msg = f"Unsupported class member {token} at {token.line}:{token.column}"
-            raise CompilationError(msg)
+            msg = f"Unsupported class member {token}"
+            raise self._error(msg, token)
 
         return declaration
 
@@ -612,7 +612,7 @@ class DeclarationParser(DeclarationSyntaxParser):
 
         return self.peek(offset) == ScriptKeywords.STATE
 
-    def parse_state_declaration(self, *, include_body_tokens: bool) -> StateDeclaration:
+    def parse_state_declaration(self) -> StateDeclaration:
         start = self.peek()
         modifiers: list[StateModifier] = []
 
@@ -634,7 +634,7 @@ class DeclarationParser(DeclarationSyntaxParser):
         body_tokens = self.parse_braced_tokens()
         closing = self.tokens[self.position - 1]
         eof = Token(TokenCategory.EOF, "", closing.line, closing.column)
-        parser = DeclarationParser([*body_tokens, eof])
+        parser = DeclarationParser([*body_tokens, eof], self.references, self.package_name)
 
         state = StateDeclaration(
             name=name,
@@ -657,36 +657,32 @@ class DeclarationParser(DeclarationSyntaxParser):
                 parser.peek_keyword_enum(FunctionModifier) is not None
                 or parser.peek_keyword_enum(FunctionCategory) is not None
             ):
-                state.functions.append(
-                    parser.parse_function_declaration(include_body_tokens=include_body_tokens)
-                )
+                state.functions.append(parser.parse_function_declaration())
                 continue
 
-            if include_body_tokens:
+            if not self.reference_only:
                 state.code_tokens = body_tokens[parser.position :]
             break
 
         return state
 
-    def parse_declared_defaults(
-        self, declaration: ClassDeclaration | StructDeclaration, *, reference_only: bool
-    ) -> None:
+    def parse_declared_defaults(self, declaration: ClassDeclaration | StructDeclaration) -> None:
         tokens = declaration.default_tokens
 
         if tokens is None:
             msg = "Default tokens have not been captured"
             raise ValueError(msg)
 
-        parser = DefaultsParser.from_default_tokens(tokens)
+        parser = DefaultsParser.from_default_tokens(tokens, self.references, self.package_name)
 
         try:
-            parsed = parser.parse_defaults(include_object_properties=not reference_only)
+            parsed = parser.parse_defaults()
 
             if isinstance(declaration, StructDeclaration) and parser.default_objects:
                 msg = "Object declarations inside struct defaults are not implemented"
                 raise NotImplementedError(msg)
         except CompilationError as error:
-            if not reference_only:
+            if not self.reference_only:
                 raise
 
             declaration.parsed_defaults = {}
@@ -696,7 +692,7 @@ class DeclarationParser(DeclarationSyntaxParser):
         else:
             declaration.parsed_defaults = parsed
             if isinstance(declaration, ClassDeclaration):
-                if reference_only:
+                if self.reference_only:
                     declaration.reference_default_objects = parser.default_objects
                 else:
                     declaration.default_objects = parser.default_objects

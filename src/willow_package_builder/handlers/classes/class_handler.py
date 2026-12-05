@@ -1,4 +1,3 @@
-# pyright: reportImportCycles = false
 from abc import ABC
 from copy import deepcopy
 from functools import cache
@@ -8,6 +7,7 @@ from typing import (
     Any,
     ClassVar,
     NotRequired,
+    Protocol,
     Required,
     cast,
     get_args,
@@ -19,7 +19,7 @@ from typing import (
 
 from willow_package_builder.compiler.semantics.types import ResolvedType, TypeCategory
 from willow_package_builder.compiler.syntax.keyword import Keyword, KeywordEnum
-from willow_package_builder.logging import CompilationError, ObjectDefinitionError
+from willow_package_builder.logging import CompilationError, ObjectDefinitionError, error_context
 from willow_package_builder.package_config import collect_visible_packages
 from willow_package_builder.properties.reference_text import parse_reference_text
 from willow_package_builder.properties.value_serializer import ValueSerializer
@@ -37,6 +37,10 @@ if TYPE_CHECKING:
     from willow_package_builder.payloads.instance_payload import ObjectInstancePayload
     from willow_package_builder.properties.values import Value
     from willow_package_builder.upackage import UObject
+
+
+class _TypedDictMetadata(Protocol):
+    __required_keys__: frozenset[str]
 
 
 class ObjectReference[Fields]:
@@ -90,10 +94,8 @@ class ObjectReference[Fields]:
             if asset.is_file():
                 return asset
 
-        msg = (
-            f"Object {self.definition.reference}: Asset {name!r} was not found "
-            f"in {directories[0]} or {directories[1]}"
-        )
+        searched = "\n".join(str(directory) for directory in directories)
+        msg = f"Asset {name!r} was not found\nSearched:\n{searched}"
         raise ObjectDefinitionError(msg)
 
 
@@ -209,16 +211,16 @@ class ClassHandler[Fields = Any](ABC):
             msg = f"{type(self).__name__} has no field annotation for {name}"
             raise TypeError(msg)
 
-        try:
-            value = self.object_reference.read(name)
-        except AttributeError:
-            msg = f"{self.definition.reference}: Missing field {name}"
-            raise ObjectDefinitionError(msg) from None
+        with error_context(field=str(name)):
+            try:
+                value = self.object_reference.read(name)
+            except AttributeError:
+                msg = "Required field is missing"
+                raise ObjectDefinitionError(msg) from None
 
-        error = field_validation_error(value, annotations[name], str(name))
-        if error is not None:
-            msg = f"{self.definition.reference}: {error}"
-            raise ObjectDefinitionError(msg)
+            error = field_validation_error(value, annotations[name])
+            if error is not None:
+                raise error
 
     def read_built_property_input(self, name: FName) -> object:
         """Copy the Python value used to build an explicit property override."""
@@ -229,17 +231,14 @@ class ClassHandler[Fields = Any](ABC):
         return deepcopy(self._built_property_inputs[name])
 
     def resolve_object_reference(
-        self, context: str, text: str | None, expected_class: ReferencePath
+        self, text: str | None, expected_class: ReferencePath
     ) -> ReferencePath:
         """Resolve a YAML reference to a registered package path."""
         if text is None:
             return ReferencePath()
 
         annotation, path = parse_reference_text(
-            context,
-            text,
-            reference_base=self.definition.reference,
-            yaml_root=self.definition.yaml_root,
+            text, reference_base=self.definition.reference, yaml_root=self.definition.yaml_root
         )
         if path.is_none():
             return ReferencePath()
@@ -255,16 +254,18 @@ class ClassHandler[Fields = Any](ABC):
                     annotation, state.config.name, visible, include_intrinsics=True
                 )
             except CompilationError as error:
-                msg = f"{context}: {error}"
-                raise ObjectDefinitionError(msg) from error
+                msg = error.args[0]
+                raise ObjectDefinitionError(
+                    msg, location=error.location, context=error.context, frames=error.frames
+                ) from error
 
         serializer = ValueSerializer(state.package, state.context)
         try:
             return serializer.resolve_object_reference(
                 ObjectValue(class_path, path), ResolvedType(TypeCategory.OBJECT, expected_class)
             )
-        except (ValueError, ObjectDefinitionError) as error:
-            msg = f"{context}: {error}"
+        except ValueError as error:
+            msg = str(error)
             raise ObjectDefinitionError(msg) from error
 
 
@@ -284,7 +285,7 @@ def _field_annotations(handler_type: type) -> dict[FName, object]:
     return {}
 
 
-def field_validation_error(value: object, annotation: object, path: str) -> str | None:
+def field_validation_error(value: object, annotation: object) -> ObjectDefinitionError | None:
     if annotation is Any:
         return None
 
@@ -292,7 +293,7 @@ def field_validation_error(value: object, annotation: object, path: str) -> str 
 
     if origin in (Required, NotRequired):
         (inner_type,) = get_args(annotation)
-        return field_validation_error(value, inner_type, path)
+        return field_validation_error(value, inner_type)
 
     if origin is UnionType:
         options = get_args(annotation)
@@ -301,21 +302,24 @@ def field_validation_error(value: object, annotation: object, path: str) -> str 
             if value is None:
                 return None
             inner_type = next(option for option in options if option is not type(None))
-            return field_validation_error(value, inner_type, path)
+            return field_validation_error(value, inner_type)
 
         for option in options:
-            if field_validation_error(value, option, path) is None:
+            if field_validation_error(value, option) is None:
                 return None
 
-        return f"{path}: expected {annotation}, got {type(value).__name__}"
+        msg = f"Expected: {annotation}; received: {type(value).__name__}"
+        return ObjectDefinitionError(msg)
 
     if origin is list:
         if not isinstance(value, list):
-            return f"{path}: expected a list, got {type(value).__name__}"
+            msg = f"Expected: list; received: {type(value).__name__}"
+            return ObjectDefinitionError(msg)
 
         (element_type,) = get_args(annotation)
         for index, element in enumerate(cast("list[object]", value)):
-            error = field_validation_error(element, element_type, f"{path}[{index}]")
+            with error_context(index=index):
+                error = field_validation_error(element, element_type)
             if error is not None:
                 return error
 
@@ -323,22 +327,31 @@ def field_validation_error(value: object, annotation: object, path: str) -> str 
 
     if is_typeddict(annotation):
         if not isinstance(value, dict):
-            return f"{path}: expected a mapping, got {type(value).__name__}"
+            msg = f"Expected: mapping; received: {type(value).__name__}"
+            return ObjectDefinitionError(msg)
 
         fields = get_type_hints(annotation, include_extras=True)
         items = cast("dict[object, object]", value)
-
-        required_keys = cast("frozenset[str]", annotation.__required_keys__)  # pyright: ignore[reportAttributeAccessIssue]
+        required_keys = cast("_TypedDictMetadata", annotation).__required_keys__
 
         for required_key in sorted(required_keys):
             if required_key not in items:
-                return f"{path}.{required_key}: required field is missing"
+                with error_context(field=required_key):
+                    msg = "Required field is missing"
+                    return ObjectDefinitionError(msg)
 
         for key, item in items.items():
-            if not isinstance(key, str) or key not in fields:
-                return f"{path}: unknown field {key!r}"
+            if not isinstance(key, str):
+                msg = f"Field names must be strings; received: {key!r}"
+                return ObjectDefinitionError(msg)
 
-            error = field_validation_error(item, fields[key], f"{path}.{key}")
+            with error_context(field=key):
+                if key not in fields:
+                    msg = "Unknown field"
+                    return ObjectDefinitionError(msg)
+
+                error = field_validation_error(item, fields[key])
+
             if error is not None:
                 return error
 
@@ -353,7 +366,8 @@ def field_validation_error(value: object, annotation: object, path: str) -> str 
             else:
                 return None
 
-        return f"{path}: expected a {annotation.__name__} value, got {value!r}"
+        msg = f"Expected: {annotation.__name__}; received: {value!r}"
+        return ObjectDefinitionError(msg)
 
     if annotation is float and type(value) in (int, float):
         return None
@@ -361,7 +375,9 @@ def field_validation_error(value: object, annotation: object, path: str) -> str 
     if annotation in (bool, int, float, str, type(None)):
         if type(value) is annotation:
             return None
-        return f"{path}: expected {annotation.__name__}, got {type(value).__name__}"
+        annotation_name = cast("type", annotation).__name__
+        msg = f"Expected: {annotation_name}; received: {value!r}"
+        return ObjectDefinitionError(msg)
 
-    msg = f"{path}: unsupported handler field annotation {annotation}"
+    msg = f"Unsupported handler field annotation {annotation}"
     raise TypeError(msg)

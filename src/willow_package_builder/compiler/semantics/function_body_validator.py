@@ -5,10 +5,7 @@ from willow_package_builder.compiler.semantics.expression_resolver import (
     BUILTIN_CALL_SIGNATURES,
     BuiltinMember,
 )
-from willow_package_builder.compiler.syntax.declarations import (
-    ParameterDeclaration,
-    VariableDeclaration,
-)
+from willow_package_builder.compiler.syntax.declarations import VariableDeclaration
 from willow_package_builder.compiler.syntax.expressions import (
     ArrayCountExpression,
     BinaryExpression,
@@ -48,11 +45,7 @@ from willow_package_builder.compiler.syntax.statements import (
     SwitchStatement,
     WhileStatement,
 )
-from willow_package_builder.logging import (
-    CompilationError,
-    UnknownPropertyError,
-    declaration_context,
-)
+from willow_package_builder.logging import CompilationError, UnknownPropertyError, error_context
 from willow_package_builder.upackage import CORE_OBJECT_PATH, FName
 
 from .scope import VariableCategory
@@ -371,10 +364,10 @@ class FunctionBodyValidator:
             raise CompilationError(msg)
 
         scope = self.resolver.scope
-        path = scope.class_path + scope.function.name
+        source = self.resolver.context.loader.source_path(scope.class_path)
 
         for index, case in enumerate(statement.cases):
-            with declaration_context(path, case.location):
+            with error_context(source=source, location=case.location):
                 if case.value is None:
                     if index != len(statement.cases) - 1:
                         msg = "Default must be the last label in a switch"
@@ -406,23 +399,19 @@ class FunctionBodyValidator:
 
     def validate_statement(self, statement: Statement, return_type: ResolvedType) -> None:
         scope = self.resolver.scope
-        owner = scope.class_path
-        path = owner + scope.function.name
+        source = self.resolver.context.loader.source_path(scope.class_path)
 
-        with declaration_context(path, statement.location):
+        with error_context(source=source, location=statement.location):
             self._validate_statement(statement, return_type)
 
     def validate(self, body: FunctionBody) -> None:
         scope = self.resolver.scope
-        owner = scope.class_path
-        function_path = owner + scope.function.name
+        source = self.resolver.context.loader.source_path(scope.class_path)
 
-        with declaration_context(function_path, scope.function.location):
+        with error_context(source=source, location=scope.function.location):
             # Resolve declared types even when the variables are unused.
             for declaration in (*scope.function.parameters, *body.function_locals):
-                path = function_path + declaration.name
-
-                with declaration_context(path, declaration.location):
+                with error_context(source=source, location=declaration.location):
                     self.resolver.resolve_declared_type(declaration.type_ref, scope.class_path)
 
             return_type = self.resolver.resolve_declared_type(

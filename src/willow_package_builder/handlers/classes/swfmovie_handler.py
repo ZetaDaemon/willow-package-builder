@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, ClassVar, Protocol, cast, override
 
 from willow_package_builder.compiler.semantics.types import ResolvedType, TypeCategory
 from willow_package_builder.games import TargetGame
-from willow_package_builder.logging import ObjectDefinitionError
+from willow_package_builder.logging import ObjectDefinitionError, error_context
 from willow_package_builder.objects.definitions import FolderDefinition
 from willow_package_builder.payloads.instance_payload import ObjectInstancePayload
 from willow_package_builder.properties.values import IntValue, ObjectValue
@@ -91,7 +91,7 @@ class SwfMovieHandler(ClassHandler[SwfMovieFields]):
 
         if not isinstance(outer, FolderDefinition) or outer.outer is not None:
             msg = (
-                f"{self.definition.reference}: SwfMovie must be directly inside "
+                "SwfMovie must be directly inside "
                 "a root package folder because GetPathForLoadMovie() omits "
                 "intermediate outers"
             )
@@ -108,13 +108,13 @@ class SwfMovieHandler(ClassHandler[SwfMovieFields]):
         has_texture = TEXTURE_FIELD in properties
 
         if has_source == has_texture:
-            msg = f"{self.definition.reference}: Specify exactly one of Source or Texture"
+            msg = "Specify exactly one of Source or Texture"
             raise ObjectDefinitionError(msg)
 
         if has_source:
             if WIDTH_FIELD in properties or HEIGHT_FIELD in properties:
                 msg = (
-                    f"{self.definition.reference}: Width and Height only apply to "
+                    "Width and Height only apply to "
                     "Texture generation; Source movies retain their existing layout"
                 )
                 raise ObjectDefinitionError(msg)
@@ -124,108 +124,112 @@ class SwfMovieHandler(ClassHandler[SwfMovieFields]):
 
     def _initialize_source(self) -> None:
         """Embed a premade movie without rewriting its data or references."""
-        source_name = self.definition.properties[SOURCE_FIELD]
+        with error_context(field=str(SOURCE_FIELD)):
+            source_name = self.definition.properties[SOURCE_FIELD]
 
-        if not isinstance(source_name, str) or not source_name:
-            msg = f"{self.definition.reference}: Source must be a movie filename"
-            raise ObjectDefinitionError(msg)
+            if not isinstance(source_name, str) or not source_name:
+                msg = "Source must be a movie filename"
+                raise ObjectDefinitionError(msg)
 
-        source = self.object_reference.request_asset(source_name)
+            source = self.object_reference.request_asset(source_name)
 
-        try:
-            data = source.read_bytes()
-        except OSError as error:
-            msg = f"{source}: Cannot read movie: {error}"
-            raise ObjectDefinitionError(msg) from error
+            with error_context(source=source):
+                try:
+                    data = source.read_bytes()
+                except OSError as error:
+                    msg = f"Cannot read movie\n{error}"
+                    raise ObjectDefinitionError(msg) from error
 
-        if len(data) < MOVIE_HEADER.size:
-            msg = f"{source}: Movie header is truncated"
-            raise ObjectDefinitionError(msg)
+                if len(data) < MOVIE_HEADER.size:
+                    msg = "Movie header is truncated"
+                    raise ObjectDefinitionError(msg)
 
-        magic, _version, expected_size = MOVIE_HEADER.unpack_from(data)
+                magic, _version, expected_size = MOVIE_HEADER.unpack_from(data)
 
-        try:
-            signature = MovieSignature(magic)
-        except ValueError:
-            msg = f"{source}: Unsupported movie signature {magic!r}; expected SWF or GFX"
-            raise ObjectDefinitionError(msg) from None
+                try:
+                    signature = MovieSignature(magic)
+                except ValueError:
+                    msg = f"Unsupported movie signature\nExpected: SWF or GFX; received: {magic!r}"
+                    raise ObjectDefinitionError(msg) from None
 
-        if signature is MovieSignature.LZMA_SWF:
-            msg = f"{source}: LZMA-compressed SWF import is not implemented"
-            raise NotImplementedError(msg)
+                if signature is MovieSignature.LZMA_SWF:
+                    msg = "LZMA-compressed SWF import is not implemented"
+                    raise NotImplementedError(msg)
 
-        body = data[MOVIE_HEADER.size :]
+                body = data[MOVIE_HEADER.size :]
 
-        if signature in (MovieSignature.COMPRESSED_SWF, MovieSignature.COMPRESSED_GFX):
-            try:
-                body = zlib.decompress(body)
-            except zlib.error as error:
-                msg = f"{source}: Invalid compressed movie data: {error}"
-                raise ObjectDefinitionError(msg) from error
+                if signature in (MovieSignature.COMPRESSED_SWF, MovieSignature.COMPRESSED_GFX):
+                    try:
+                        body = zlib.decompress(body)
+                    except zlib.error as error:
+                        msg = f"Invalid compressed movie data\n{error}"
+                        raise ObjectDefinitionError(msg) from error
 
-        actual_size = MOVIE_HEADER.size + len(body)
+                actual_size = MOVIE_HEADER.size + len(body)
 
-        if expected_size != actual_size:
-            msg = (
-                f"{source}: Movie header declares {expected_size} uncompressed bytes, "
-                f"but the file contains {actual_size}"
-            )
-            raise ObjectDefinitionError(msg)
+                if expected_size != actual_size:
+                    msg = (
+                        "Movie size does not match its header\n"
+                        f"Expected: {expected_size} uncompressed bytes; "
+                        f"received: {actual_size}"
+                    )
+                    raise ObjectDefinitionError(msg)
 
         self.reference.RawData = list(data)
         self.build_property(RAW_DATA_NAME)
 
     def _initialize_texture(self) -> None:
         """Use the resolved texture input for image-movie generation."""
-        texture = self.extra_values.get(TEXTURE_FIELD)
-        if not isinstance(texture, ObjectValue):
-            msg = f"{self.definition.reference}: Texture must be a non-null object reference"
-            raise ObjectDefinitionError(msg)
+        with error_context(field=str(TEXTURE_FIELD)):
+            texture = self.extra_values.get(TEXTURE_FIELD)
+            if not isinstance(texture, ObjectValue):
+                msg = "Expected a non-null object reference"
+                raise ObjectDefinitionError(msg)
 
-        path = texture.reference if texture.reference is not None else texture.path
-        if path.is_none():
-            msg = f"{self.definition.reference}: Texture cannot be None"
-            raise ObjectDefinitionError(msg)
+            path = texture.reference if texture.reference is not None else texture.path
+            if path.is_none():
+                msg = "Texture cannot be None"
+                raise ObjectDefinitionError(msg)
 
-        self._texture_path = path
+            self._texture_path = path
+
         self.reference.References = [path]
         self.build_property(REFERENCES_FIELD)
 
     @override
     def prepare(self, obj: UObject) -> None:
-        if self._texture_path.is_none():
-            return
+        with error_context(field=str(TEXTURE_FIELD)):
+            if self._texture_path.is_none():
+                return
 
-        try:
-            texture = self.state.package.lookup_object_by_path(self._texture_path)
-        except KeyError:
-            msg = f"{self.definition.reference}: Unknown texture {self._texture_path}"
-            raise ObjectDefinitionError(msg) from None
-        if not isinstance(texture, UObject) or not isinstance(
-            texture.payload, ObjectInstancePayload
-        ):
-            msg = (
-                f"{self.definition.reference}: Experimental movie generation requires "
-                "a Texture2D built in this package"
-            )
-            raise ObjectDefinitionError(msg)
-        if texture.payload.class_path != TEXTURE_2D_PATH:
-            msg = f"{self.definition.reference}: {self._texture_path} is not a Texture2D"
-            raise ObjectDefinitionError(msg)
+            try:
+                texture = self.state.package.lookup_object_by_path(self._texture_path)
+            except KeyError:
+                msg = f"Unknown texture {self._texture_path}"
+                raise ObjectDefinitionError(msg) from None
+            if not isinstance(texture, UObject) or not isinstance(
+                texture.payload, ObjectInstancePayload
+            ):
+                msg = "Experimental movie generation requires a Texture2D built in this package"
+                raise ObjectDefinitionError(msg)
+            if texture.payload.class_path != TEXTURE_2D_PATH:
+                msg = f"{self._texture_path} is not a Texture2D"
+                raise ObjectDefinitionError(msg)
 
         width = texture.payload.properties.get(SIZE_X_FIELD)
         height = texture.payload.properties.get(SIZE_Y_FIELD)
         if not isinstance(width, IntValue) or not isinstance(height, IntValue):
-            msg = f"{self.definition.reference}: Texture dimensions are not initialized"
+            msg = "Texture dimensions are not initialized"
             raise ObjectDefinitionError(msg)
 
         display_width = cast("int | None", self.definition.properties.get(WIDTH_FIELD))
         display_height = cast("int | None", self.definition.properties.get(HEIGHT_FIELD))
 
         for field, value in ((WIDTH_FIELD, display_width), (HEIGHT_FIELD, display_height)):
-            if field in self.definition.properties and (type(value) is not int or value <= 0):
-                msg = f"{self.definition.reference}: {field} must be a positive integer"
-                raise ObjectDefinitionError(msg)
+            with error_context(field=str(field)):
+                if field in self.definition.properties and (type(value) is not int or value <= 0):
+                    msg = f"Expected: positive integer; received: {value!r}"
+                    raise ObjectDefinitionError(msg)
 
         if display_width is None and display_height is None:
             display_width = width.value
@@ -250,7 +254,7 @@ class SwfMovieHandler(ClassHandler[SwfMovieFields]):
                 str(texture.name), display_width, display_height, texture_filename
             )
         except ValueError as error:
-            msg = f"{self.definition.reference}: {error}"
+            msg = str(error)
             raise ObjectDefinitionError(msg) from error
         self.reference.RawData = list(movie)
         self.build_property(RAW_DATA_NAME)

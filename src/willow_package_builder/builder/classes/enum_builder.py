@@ -38,6 +38,8 @@ class EnumBuilder(BuildComponent):
                     exports.class_object.reference(),
                     enum_class,
                     payload=payload,
+                    source=self.context.loader.source_path(class_path),
+                    source_location=declaration.location,
                 )
 
                 class_payload.children = self.package.add_export(obj)

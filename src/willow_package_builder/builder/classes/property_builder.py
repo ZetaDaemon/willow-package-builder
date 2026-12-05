@@ -8,7 +8,7 @@ from willow_package_builder.compiler.semantics.types import TypeCategory
 from willow_package_builder.compiler.syntax.declarations import TypeReference, VariableDeclaration
 from willow_package_builder.compiler.syntax.lexer import TokenCategory
 from willow_package_builder.compiler.syntax.modifiers import VariableModifier
-from willow_package_builder.logging import CompilationError
+from willow_package_builder.logging import CompilationError, SourceLocation
 from willow_package_builder.package_config import collect_visible_packages
 from willow_package_builder.payloads.class_payload import UClassPayload
 from willow_package_builder.payloads.property_payloads import (
@@ -175,6 +175,8 @@ class PropertyBuilder(BuildComponent):
         class_path: ReferencePath,
         flags: PropertyFlags,
         array_dimension: int = 1,
+        *,
+        source_location: SourceLocation | None = None,
     ) -> UObject:
         path = owner.reference() + name
 
@@ -300,7 +302,15 @@ class PropertyBuilder(BuildComponent):
         property_class = self.references.class_object_reference(property_class_path)
 
         obj = UObject(
-            name, ObjectFlags.PUBLIC_EXPORT, owner.reference(), property_class, payload=payload
+            name,
+            ObjectFlags.PUBLIC_EXPORT,
+            owner.reference(),
+            property_class,
+            payload=payload,
+            source=owner.source,
+            source_location=(
+                source_location if source_location is not None else owner.source_location
+            ),
         )
 
         self.package.add_export(obj)
@@ -347,6 +357,7 @@ class PropertyBuilder(BuildComponent):
             class_path,
             flags,
             declaration.array_dimension,
+            source_location=declaration.location,
         )
         if VariableModifier.PRIVATE in declaration.modifiers:
             obj.flags &= ~ObjectFlags.PUBLIC

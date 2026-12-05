@@ -8,7 +8,7 @@ from willow_package_builder.compiler.syntax.keyword import ScriptKeywords
 from willow_package_builder.compiler.syntax.lexer import Token, TokenCategory
 from willow_package_builder.compiler.syntax.modifiers import VariableModifier
 from willow_package_builder.compiler.syntax.punctuation import Operator, Punctuation
-from willow_package_builder.logging import CompilationError, SourceLocation
+from willow_package_builder.logging import SourceLocation
 from willow_package_builder.upackage import ReferencePath
 
 from .token_parser import TokenParser
@@ -21,8 +21,8 @@ class DeclarationSyntaxParser(TokenParser):
         token = self.peek()
 
         if token not in (Operator.GREATER, Operator.SHIFT_RIGHT, Operator.UNSIGNED_SHIFT_RIGHT):
-            msg = f"Expected '{Operator.GREATER!s}', got {token} at {token.line}:{token.column}"
-            raise CompilationError(msg)
+            msg = f"Expected: {Operator.GREATER}; received: {token}"
+            raise self._error(msg, token)
 
         self.advance()
 
@@ -123,15 +123,18 @@ class DeclarationSyntaxParser(TokenParser):
             dimension = int(token)
 
             if not 1 < dimension <= MAX_FIXED_ARRAY_DIMENSION:
-                msg = f"Fixed array dimension must be between 2 and {MAX_FIXED_ARRAY_DIMENSION}"
-                raise CompilationError(msg, SourceLocation(token.line, token.column))
+                msg = (
+                    "Invalid fixed-array dimension\n"
+                    f"Expected: 2–{MAX_FIXED_ARRAY_DIMENSION}; received: {dimension}"
+                )
+                raise self._error(msg, token)
 
         elif token.category is TokenCategory.IDENTIFIER:
             dimension_name = self.parse_qualified_name()
 
         else:
-            msg = "Expected an integer or named array dimension"
-            raise CompilationError(msg, SourceLocation(token.line, token.column))
+            msg = f"Expected: integer or named array dimension; received: {token}"
+            raise self._error(msg, token)
 
         self.expect(Punctuation.RIGHT_BRACKET)
         return dimension, dimension_name

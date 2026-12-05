@@ -238,7 +238,17 @@ For existing game objects, use their in-game object paths, not the filename of t
 ManufacturerDefinitionForScopeMovie: ManufacturerDefinition'GD_Manufacturers.Manufacturers.Vladof'
 ```
 
-Missing references under a logical package defined in the current build are rejected. Other paths can become external imports. The referenced game object must be available when the game resolves the import; WPB does not load its source package for you.
+WPB resolves object references against the current UPK first, then its
+direct and transitive `required` packages. Packages listed only in
+`references` provide class declarations, not object inventories.
+
+Multiple UPKs can contain different objects under the same logical package.
+For example, both UPKs can contribute objects under `VZ_Attributes.Weapon`.
+Object paths must remain unique across required packages.
+
+An unresolved reference under a logical package defined by the current UPK
+is rejected by default. Other unresolved paths can become external imports.
+The referenced object must be available when the game resolves the import.
 
 ### Relative references
 
@@ -333,6 +343,21 @@ willow-package-builder bl2 "path/to/MyPackage" --output "path/to/output"
 ```
 
 Without `--output`, WPB writes next to the target source directory. It writes each built package as `<name>.upk` with a corresponding `<name>.manifest.json`. Required packages are written to the same output directory.
+
+To allow unresolved object references under logical packages defined by the
+current UPK, use:
+
+```sh
+willow-package-builder bl2 "path/to/MyPackage" --allow-unknown-internal-references
+```
+
+This build option permits those references to become external imports.
+It does not create the missing objects or ensure they are available in game.
+
+WPB caches object inventories alongside build fingerprints in
+`.willow-cache`. Required packages remain available for object lookup when
+their builds are skipped as unchanged. These inventories are separate from
+the runtime loader manifests.
 
 ## Logs and warnings
 

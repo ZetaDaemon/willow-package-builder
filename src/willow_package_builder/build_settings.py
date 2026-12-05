@@ -17,6 +17,7 @@ class BuildSettings:
     log_objects: bool = False
     force: bool = False
     re_cache: bool = False
+    allow_unknown_internal_references: bool = False
 
 
 _active_settings: ContextVar[BuildSettings | None] = ContextVar(

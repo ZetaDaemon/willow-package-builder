@@ -34,13 +34,18 @@ class FunctionCategory(KeywordEnum):
 
 
 @dataclass
+class SourcedDeclaration:
+    location: SourceLocation | None = field(default=None, compare=False, repr=False, kw_only=True)
+
+
+@dataclass
 class ConstantDeclaration:
     name: FName
     value_tokens: tuple[Token, ...]
 
 
 @dataclass
-class EnumDeclaration:
+class EnumDeclaration(SourcedDeclaration):
     name: FName
     members: tuple[FName, ...]
 
@@ -53,7 +58,7 @@ class TypeReference:
 
 
 @dataclass
-class VariableDeclaration:
+class VariableDeclaration(SourcedDeclaration):
     name: FName
     type_ref: TypeReference
     array_dimension: int = 1
@@ -61,11 +66,9 @@ class VariableDeclaration:
     category_tokens: tuple[Token, ...] | None = None
     array_dimension_name: ReferencePath | None = field(default=None)
 
-    location: SourceLocation | None = field(default=None, compare=False, repr=False, kw_only=True)
-
 
 @dataclass
-class ParameterDeclaration:
+class ParameterDeclaration(SourcedDeclaration):
     name: FName
     type_ref: TypeReference
     modifiers: tuple[ParameterModifier, ...] = ()
@@ -73,11 +76,9 @@ class ParameterDeclaration:
     array_dimension: int = 1
     array_dimension_name: ReferencePath | None = field(default=None)
 
-    location: SourceLocation | None = field(default=None, compare=False, repr=False, kw_only=True)
-
 
 @dataclass
-class OperatorDeclaration:
+class OperatorDeclaration(SourcedDeclaration):
     name: Operator | Keyword
     op_category: OperatorCategory
     return_type: TypeReference
@@ -89,15 +90,13 @@ class OperatorDeclaration:
     has_body: bool = False
     body_tokens: list[Token] | None = None
 
-    location: SourceLocation | None = field(default=None, compare=False, repr=False, kw_only=True)
-
     @property
     def fname(self) -> FName:
         return FName(str(self.name))
 
 
 @dataclass
-class FunctionDeclaration:
+class FunctionDeclaration(SourcedDeclaration):
     name: FName
     return_type: TypeReference | None
     parameters: list[ParameterDeclaration]
@@ -108,8 +107,6 @@ class FunctionDeclaration:
 
     has_body: bool = False
     body_tokens: list[Token] | None = None
-
-    location: SourceLocation | None = field(default=None, compare=False, repr=False, kw_only=True)
 
     @property
     def fname(self) -> FName:
@@ -123,7 +120,7 @@ class ClassModifier:
 
 
 @dataclass
-class StructDeclaration:
+class StructDeclaration(SourcedDeclaration):
     name: FName
     parent: ReferencePath | None = None
     modifiers: tuple[StructModifier, ...] = ()
@@ -134,11 +131,10 @@ class StructDeclaration:
     defaults: dict[FName, Value] = field(default_factory=dict)
 
     default_parse_error: str | None = None
-    location: SourceLocation | None = field(default=None, compare=False, repr=False, kw_only=True)
 
 
 @dataclass
-class DefaultObjectDeclaration:
+class DefaultObjectDeclaration(SourcedDeclaration):
     """A subobject declared inside defaultproperties."""
 
     name: FName
@@ -147,11 +143,9 @@ class DefaultObjectDeclaration:
     properties: dict[FName, object] = field(default_factory=dict)
     children: list[DefaultObjectDeclaration] = field(default_factory=list)
 
-    location: SourceLocation | None = field(default=None, compare=False, repr=False, kw_only=True)
-
 
 @dataclass
-class StateDeclaration:
+class StateDeclaration(SourcedDeclaration):
     name: FName
     parent: FName | None
     modifiers: tuple[StateModifier, ...]
@@ -160,11 +154,9 @@ class StateDeclaration:
     ignores: list[FName] = field(default_factory=list)
     code_tokens: tuple[Token, ...] = ()
 
-    location: SourceLocation | None = field(default=None, compare=False, repr=False, kw_only=True)
-
 
 @dataclass
-class ClassDeclaration:
+class ClassDeclaration(SourcedDeclaration):
     name: FName
     parent: ReferencePath | None
 
@@ -187,7 +179,6 @@ class ClassDeclaration:
     defaults: dict[FName, Value] = field(default_factory=dict)
 
     default_parse_error: str | None = None
-    location: SourceLocation | None = field(default=None, compare=False, repr=False, kw_only=True)
 
     @property
     def is_abstract(self) -> bool:

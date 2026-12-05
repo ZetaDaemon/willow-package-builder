@@ -1,7 +1,7 @@
 import string
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Self, cast
+from typing import TYPE_CHECKING, Self, cast
 
 from willow_package_builder.compiler.syntax.declarations import DefaultObjectDeclaration
 from willow_package_builder.compiler.syntax.keyword import KeywordEnum, ScriptKeywords
@@ -10,6 +10,9 @@ from willow_package_builder.compiler.syntax.parser.token_parser import TokenPars
 from willow_package_builder.compiler.syntax.punctuation import Operator, Punctuation
 from willow_package_builder.logging import CompilationError, SourceLocation
 from willow_package_builder.upackage import FName, ReferencePath
+
+if TYPE_CHECKING:
+    from willow_package_builder.compiler.semantics.reference_database import ReferenceDatabase
 
 BYTE_LENGTH = 2
 
@@ -62,9 +65,22 @@ class DefaultArrayMethod(KeywordEnum):
 class DefaultsParser(TokenParser):
     """Parse default property blocks into untyped Python data."""
 
-    def __init__(self, tokens: list[Token]) -> None:
+    references: ReferenceDatabase
+    package_name: FName
+    default_objects: list[DefaultObjectDeclaration]
+
+    def __init__(
+        self, tokens: list[Token], references: ReferenceDatabase, package_name: FName
+    ) -> None:
         super().__init__(tokens)
-        self.default_objects: list[DefaultObjectDeclaration] = []
+        self.references = references
+        self.package_name = package_name
+        self.default_objects = []
+
+    @property
+    def reference_only(self) -> bool:
+        """Whether these defaults belong to a reference-only package."""
+        return self.package_name in self.references.reference_packages
 
     def _merge_value(self, previous: object, supplied: object) -> object:
         match previous, supplied:
@@ -267,9 +283,7 @@ class DefaultsParser(TokenParser):
 
         return name
 
-    def parse_object_declaration(
-        self, *, include_properties: bool = True
-    ) -> DefaultObjectDeclaration:
+    def parse_object_declaration(self) -> DefaultObjectDeclaration:
         """Parse a new or inherited subobject and its nested declarations."""
         opening = self.expect(ScriptKeywords.BEGIN)
         self.expect(ScriptKeywords.OBJECT)
@@ -319,17 +333,15 @@ class DefaultsParser(TokenParser):
                 return declaration
 
             if token == ScriptKeywords.BEGIN and self.peek(1) == ScriptKeywords.OBJECT:
-                declaration.children.append(
-                    self.parse_object_declaration(include_properties=include_properties)
-                )
+                declaration.children.append(self.parse_object_declaration())
                 continue
 
-            if include_properties:
+            if not self.reference_only:
                 self._apply_operation(declaration.properties, self.parse_operation())
             else:
                 self.advance()
 
-    def parse_defaults(self, *, include_object_properties: bool = False) -> dict[FName, object]:
+    def parse_defaults(self) -> dict[FName, object]:
         """Parse property assignments and retain separately declared subobjects."""
         values: dict[FName, object] = {}
 
@@ -338,13 +350,11 @@ class DefaultsParser(TokenParser):
                 continue
 
             if self.peek() == ScriptKeywords.BEGIN and self.peek(1) == ScriptKeywords.OBJECT:
-                self.default_objects.append(
-                    self.parse_object_declaration(include_properties=include_object_properties)
-                )
+                self.default_objects.append(self.parse_object_declaration())
                 continue
 
             if (
-                not include_object_properties
+                self.reference_only
                 and self.peek().category is TokenCategory.IDENTIFIER
                 and self.peek(1) == Operator.EQUAL
                 and self.peek(2).line > self.peek(1).line
@@ -360,7 +370,9 @@ class DefaultsParser(TokenParser):
         return values
 
     @classmethod
-    def from_default_tokens(cls, tokens: tuple[Token, ...]) -> Self:
+    def from_default_tokens(
+        cls, tokens: tuple[Token, ...], references: ReferenceDatabase, package_name: FName
+    ) -> Self:
         line = 1
         column = 1
         if tokens:
@@ -368,7 +380,7 @@ class DefaultsParser(TokenParser):
             line = last.line
             column = last.column + len(last)
         eof = Token(TokenCategory.EOF, "", line, column)
-        return cls([*tokens, eof])
+        return cls([*tokens, eof], references, package_name)
 
     def _parse_parenthesized_value(self) -> object:
         if self.peek(1) == Punctuation.RIGHT_PAREN:

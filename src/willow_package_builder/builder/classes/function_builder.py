@@ -14,7 +14,7 @@ from willow_package_builder.compiler.syntax.declarations import (
 from willow_package_builder.compiler.syntax.modifiers import FunctionModifier, ParameterModifier
 from willow_package_builder.compiler.syntax.parser import FunctionParser
 from willow_package_builder.compiler.syntax.statements import FunctionBody
-from willow_package_builder.logging import CompilationError, declaration_context, info
+from willow_package_builder.logging import CompilationError, error_context, info
 from willow_package_builder.package_config import collect_visible_packages
 from willow_package_builder.payloads.class_payload import (
     FunctionFlags,
@@ -77,9 +77,9 @@ def _parse_parameter_defaults(
             defaults.append(None)
             continue
 
-        path = owner + function.name + parameter.name
-
-        with declaration_context(path, parameter.location):
+        with error_context(
+            source=resolver.context.loader.source_path(owner), location=parameter.location
+        ):
             if ParameterModifier.OPTIONAL not in parameter.modifiers:
                 msg = "Non-optional parameter cannot have a default"
                 raise CompilationError(msg)
@@ -103,12 +103,11 @@ class FunctionBuilder(BuildComponent):
         class_path: ReferencePath,
     ) -> list[UObject]:
         properties: list[UObject] = []
-        owner = class_path
 
         for parameter in function.parameters:
-            path = owner + function.name + parameter.name
-
-            with declaration_context(path, parameter.location):
+            with error_context(
+                source=self.context.loader.source_path(class_path), location=parameter.location
+            ):
                 if (
                     parameter.array_dimension != 1
                     and ParameterModifier.OPTIONAL in parameter.modifiers
@@ -145,6 +144,7 @@ class FunctionBuilder(BuildComponent):
                         class_path,
                         parameter_flags,
                         parameter.array_dimension,
+                        source_location=parameter.location,
                     )
                 )
 
@@ -156,19 +156,16 @@ class FunctionBuilder(BuildComponent):
         inherited: FunctionDeclaration,
         path: ReferencePath,
         base_path: ReferencePath,
-        *,
-        state_override: bool = False,
     ) -> None:
         if FunctionModifier.FINAL in inherited.modifiers:
             msg = f"{path} cannot override final function {base_path}"
             raise CompilationError(msg)
 
-        inherited_modifiers = set(inherited.modifiers) - {FunctionModifier.NATIVE}
-        override_modifiers = set(function.modifiers)
-
-        if state_override:
-            inherited_modifiers.discard(FunctionModifier.SIMULATED)
-            override_modifiers.discard(FunctionModifier.SIMULATED)
+        inherited_modifiers = set(inherited.modifiers) - {
+            FunctionModifier.NATIVE,
+            FunctionModifier.SIMULATED,
+        }
+        override_modifiers = set(function.modifiers) - {FunctionModifier.SIMULATED}
 
         if (
             inherited_modifiers != override_modifiers
@@ -217,9 +214,7 @@ class FunctionBuilder(BuildComponent):
                     continue
 
                 base_path = owner + inherited.name
-                self._validate_override(
-                    function, inherited, state_path + function.name, base_path, state_override=True
-                )
+                self._validate_override(function, inherited, state_path + function.name, base_path)
                 return self.references.function_reference(base_path)
 
         return ReferencePath()
@@ -245,11 +240,7 @@ class FunctionBuilder(BuildComponent):
 
                     base_path = owner + state.name + inherited.name
                     self._validate_override(
-                        function,
-                        inherited,
-                        state_path + function.name,
-                        base_path,
-                        state_override=True,
+                        function, inherited, state_path + function.name, base_path
                     )
 
                     class_outer = self.references.class_object_reference(owner)
@@ -394,6 +385,8 @@ class FunctionBuilder(BuildComponent):
             owner_reference,
             function_class,
             payload=function_payload,
+            source=self.context.loader.source_path(class_path),
+            source_location=function.location,
         )
 
         function_reference = function_object.reference()
@@ -425,12 +418,10 @@ class FunctionBuilder(BuildComponent):
                 )
             )
 
-        owner = owner_reference
-
         for local in locals_:
-            path = owner + function.name + local.name
-
-            with declaration_context(path, local.location):
+            with error_context(
+                source=self.context.loader.source_path(class_path), location=local.location
+            ):
                 resolved = resolver.resolve_declared_type(local.type_ref, class_path)
                 if resolved.category is TypeCategory.STRUCT:
                     function_payload.function_flags |= FunctionFlags.HAS_DEFAULTS
@@ -441,6 +432,7 @@ class FunctionBuilder(BuildComponent):
                     class_path,
                     PropertyFlags.NONE,
                     local.array_dimension,
+                    source_location=local.location,
                 )
                 payload = cast("UPropertyPayload", obj.payload)
                 payload.array_enum = self.properties.array_enum_reference(local, class_path)
@@ -473,13 +465,12 @@ class FunctionBuilder(BuildComponent):
             msg = f"Class must be linked before building functions: {class_path}"
             raise ValueError(msg)  # noqa: TRY004
 
-        owner = class_path
         prepared: list[PreparedFunction] = []
 
         for function in exports.declaration.functions:
-            path = owner + function.name
-
-            with declaration_context(path, function.location):
+            with error_context(
+                source=self.context.loader.source_path(class_path), location=function.location
+            ):
                 prepared.append(
                     self._prepare_function(
                         function, class_path, class_payload, exports.class_object.reference()
@@ -497,7 +488,9 @@ class FunctionBuilder(BuildComponent):
                 raise ValueError(msg)  # noqa: TRY004
 
             for function in state.functions:
-                with declaration_context(state_path + function.name, function.location):
+                with error_context(
+                    source=self.context.loader.source_path(class_path), location=function.location
+                ):
                     prepared.append(
                         self._prepare_function(
                             function, class_path, state_object.payload, state_path
@@ -525,7 +518,6 @@ class FunctionBuilder(BuildComponent):
 
         for function in prepared:
             scope = function.resolver.scope
-            path = function.function_object.reference()
 
             if not scope.function.has_body:
                 continue
@@ -534,7 +526,10 @@ class FunctionBuilder(BuildComponent):
                 current_class = scope.class_path
                 info(f"Compiling class {current_class}")
 
-            with declaration_context(path, scope.function.location):
+            with error_context(
+                source=self.context.loader.source_path(scope.class_path),
+                location=scope.function.location,
+            ):
                 payload = cast("UFunctionPayload", function.function_object.payload)
                 emitter = FunctionEmitter(
                     function.resolver, self.references, function.function_object

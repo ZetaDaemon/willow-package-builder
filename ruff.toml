@@ -2,7 +2,7 @@ line-length = 100
 
 [lint]
 select = ["ALL"]
-ignore = ["G004", "FBT001", "FBT002", "COM812"]
+ignore = ["G004", "FBT001", "FBT002", "COM812", "CPY001", "D100"]
 
 # Allow autofix for all enabled rules (when `--fix`) is provided.
 fixable = ["ALL"]

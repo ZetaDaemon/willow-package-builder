@@ -5,7 +5,7 @@ from willow_package_builder.builder.build_component import BuildComponent
 from willow_package_builder.compiler.semantics.types import ResolvedType, TypeCategory
 from willow_package_builder.compiler.syntax.declarations import StructDeclaration, TypeReference
 from willow_package_builder.compiler.syntax.modifiers import StructModifier
-from willow_package_builder.logging import CompilationError
+from willow_package_builder.logging import CompilationError, error_context
 from willow_package_builder.package_config import collect_visible_packages
 from willow_package_builder.payloads.class_payload import UClassPayload
 from willow_package_builder.payloads.struct_payload import StructFlags, UScriptStructPayload
@@ -65,65 +65,75 @@ class StructBuilder(BuildComponent):
 
         for class_path, exports in self.classes.items():
             for declaration in exports.declaration.structs:
-                path = class_path + declaration.name
+                with error_context(
+                    source=self.context.loader.source_path(class_path),
+                    location=declaration.location,
+                ):
+                    path = class_path + declaration.name
 
-                if path in self.structs:
-                    msg = f"Duplicate struct: {path}"
-                    raise CompilationError(msg)
+                    if path in self.structs:
+                        msg = f"Duplicate struct: {path}"
+                        raise CompilationError(msg)
 
-                flags = StructFlags.NONE
+                    flags = StructFlags.NONE
 
-                if StructModifier.NATIVE in declaration.modifiers:
-                    msg = f"Cannot compile native struct {path}"
-                    raise CompilationError(msg)
+                    if StructModifier.NATIVE in declaration.modifiers:
+                        msg = f"Cannot compile native struct {path}"
+                        raise CompilationError(msg)
 
-                for modifier in declaration.modifiers:
-                    if modifier not in supported_modifiers:
-                        msg = f"Unsupported struct modifier {modifier!r} on {path}"
-                        raise NotImplementedError(msg)
+                    for modifier in declaration.modifiers:
+                        if modifier not in supported_modifiers:
+                            msg = f"Unsupported struct modifier {modifier!r} on {path}"
+                            raise NotImplementedError(msg)
 
-                    flags |= STRUCT_MODIFIER_FLAGS[modifier]
+                        flags |= STRUCT_MODIFIER_FLAGS[modifier]
 
-                obj = UObject(
-                    declaration.name,
-                    ObjectFlags.PUBLIC_EXPORT,
-                    exports.class_object.reference(),
-                    struct_class,
-                    payload=UScriptStructPayload(
-                        struct_path=path,
-                        context=self.context,
-                        struct_flags=flags,
-                        defaults=self.make_struct(path).values,
-                    ),
-                )
+                    obj = UObject(
+                        declaration.name,
+                        ObjectFlags.PUBLIC_EXPORT,
+                        exports.class_object.reference(),
+                        struct_class,
+                        payload=UScriptStructPayload(
+                            struct_path=path,
+                            context=self.context,
+                            struct_flags=flags,
+                            defaults=self.make_struct(path).values,
+                        ),
+                        source=self.context.loader.source_path(class_path),
+                        source_location=declaration.location,
+                    )
 
-                self.package.add_export(obj)
-                self.structs[path] = StructExport(class_path, declaration, obj)
+                    self.package.add_export(obj)
+                    self.structs[path] = StructExport(class_path, declaration, obj)
 
     def link_structs(self) -> None:
         visible = collect_visible_packages(self.config, self.context.packages)
         parents: dict[ReferencePath, ReferencePath | None] = {}
 
         for path, exports in self.structs.items():
-            parent_name = exports.declaration.parent
+            with error_context(
+                source=self.context.loader.source_path(exports.owner_class),
+                location=exports.declaration.location,
+            ):
+                parent_name = exports.declaration.parent
 
-            if parent_name is None:
-                parents[path] = None
-                continue
+                if parent_name is None:
+                    parents[path] = None
+                    continue
 
-            parent = self.context.references.resolve_type(
-                TypeReference(parent_name), exports.owner_class, visible, self.context.parents
-            )
+                parent = self.context.references.resolve_type(
+                    TypeReference(parent_name), exports.owner_class, visible, self.context.parents
+                )
 
-            if parent.category is not TypeCategory.STRUCT:
-                msg = f"Struct {path} cannot extend non-struct {parent_name!r}"
-                raise CompilationError(msg)
+                if parent.category is not TypeCategory.STRUCT:
+                    msg = f"Struct {path} cannot extend non-struct {parent_name!r}"
+                    raise CompilationError(msg)
 
-            if parent.declaration_path is None:
-                msg = f"Resolved parent struct has no declaration path: {path}"
-                raise ValueError(msg)
+                if parent.declaration_path is None:
+                    msg = f"Resolved parent struct has no declaration path: {path}"
+                    raise ValueError(msg)
 
-            parents[path] = parent.declaration_path
+                parents[path] = parent.declaration_path
 
         # Reject inheritance cycles among structs built in this package.
         completed: set[ReferencePath] = set()
@@ -137,7 +147,12 @@ class StructBuilder(BuildComponent):
                 start = active.index(path)
                 cycle = " -> ".join(str(c) for c in (*active[start:], path))
                 msg = f"Struct inheritance cycle: {cycle}"
-                raise CompilationError(msg)
+                exports = self.structs[path]
+                raise CompilationError(
+                    msg,
+                    location=exports.declaration.location,
+                    context=str(self.context.loader.source_path(exports.owner_class)),
+                )
 
             active.append(path)
             parent = parents[path]
@@ -183,10 +198,14 @@ class StructBuilder(BuildComponent):
                 raise ValueError(msg)  # noqa: TRY004
 
             for variable in reversed(exports.declaration.variables):
-                obj = self.properties.create_field(
-                    exports.struct_object, variable, exports.owner_class, payload.children
-                )
-                payload.children = obj.reference()
+                with error_context(
+                    source=self.context.loader.source_path(exports.owner_class),
+                    location=variable.location,
+                ):
+                    obj = self.properties.create_field(
+                        exports.struct_object, variable, exports.owner_class, payload.children
+                    )
+                    payload.children = obj.reference()
 
     def validate_struct_layouts(self) -> None:
         completed: set[ReferencePath] = set()
@@ -204,6 +223,7 @@ class StructBuilder(BuildComponent):
 
             owner_path, name = path.split(require_outer=True)
             member = self.context.references.resolve_struct(owner_path, name, self.context.parents)
+            source = self.context.loader.source_path(member.owner_class)
 
             owner_package = member.owner_class.get_outer().name
             config = next(
@@ -211,30 +231,40 @@ class StructBuilder(BuildComponent):
             )
             visible = collect_visible_packages(config, self.context.packages)
 
-            active.append(path)
-
-            type_refs = [variable.type_ref for variable in member.declaration.variables]
+            type_refs = [
+                (variable.type_ref, variable.location) for variable in member.declaration.variables
+            ]
 
             if member.declaration.parent is not None:
-                type_refs.insert(0, TypeReference(member.declaration.parent))
-
-            for type_ref in type_refs:
-                resolved = self.context.references.resolve_type(
-                    type_ref, member.owner_class, visible, self.context.parents
+                type_refs.insert(
+                    0, (TypeReference(member.declaration.parent), member.declaration.location)
                 )
 
-                if resolved.category is TypeCategory.STRUCT:
-                    if resolved.declaration_path is None:
-                        msg = "Resolved struct type has no declaration path"
-                        raise ValueError(msg)
+            active.append(path)
+            try:
+                for type_ref, location in type_refs:
+                    with error_context(source=source, location=location):
+                        resolved = self.context.references.resolve_type(
+                            type_ref, member.owner_class, visible, self.context.parents
+                        )
 
-                    visit(resolved.declaration_path)
+                        if resolved.category is TypeCategory.STRUCT:
+                            if resolved.declaration_path is None:
+                                msg = "Resolved struct type has no declaration path"
+                                raise ValueError(msg)
 
-            active.pop()
+                            visit(resolved.declaration_path)
+            finally:
+                active.pop()
+
             completed.add(path)
 
-        for path in self.structs:
-            visit(path)
+        for path, exports in self.structs.items():
+            with error_context(
+                source=self.context.loader.source_path(exports.owner_class),
+                location=exports.declaration.location,
+            ):
+                visit(path)
 
     def initial_value(self, resolved_type: ResolvedType) -> Value:
         match resolved_type.category:

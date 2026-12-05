@@ -87,6 +87,13 @@ Custom enums, struct declarations, and struct inheritance are implemented. Struc
 
 Native structs can be described by reference declarations and used by value construction where their layout is implemented. WPB does not compile a new native struct implementation.
 
+Enum property types can use `EnumName` within the declaring class hierarchy.
+Outside that hierarchy, use `ClassName.EnumName` or
+`PackageName.ClassName.EnumName`.
+
+Reference packages accept otherwise unqualified enum types when they can be
+resolved unambiguously.
+
 ### Variable modifiers
 
 WPB accepts these modifiers on compiled fields:
@@ -184,7 +191,7 @@ Delegate variables and qualified comparator expressions are unsupported for
 | Enum returns and other return types | Implemented |
 | Local variables before executable statements | Implemented |
 | `static`, `private`, `protected`, `final`, and `simulated` function modifiers | Implemented |
-| `reliable server` | upported for class-level and state overrides of existing RPCs. Multiplayer behavior remains unverified. |
+| `reliable server` | supported for class-level and state overrides of existing RPCs. Multiplayer behavior remains unverified. |
 | Other function modifiers | Not yet implemented for custom function declarations |
 | Scripted `event` declarations | Implemented |
 | Compiling `delegate` declarations | Not yet implemented |
@@ -245,7 +252,12 @@ Implemented expression forms:
 - Native binary, prefix, and postfix operators, where the referenced overload and operand types are supported.
 - Native short-circuit operators using their declared skip behavior.
 - Name literals such as `'FieldName'`.
-- Bare and enum-qualified enum members and supported enum comparisons. Assignments can resolve bare members using the destination's enum type. Explicit owner qualification is supported through forms such as `class'Engine.AttributeDefinition'.enum'EAttributeTranslationStyle'.ATTRSTYLE_ModifierText`.
+- Enum members and supported enum comparisons:
+  - Within the declaring class and its subclasses, use bare members such as
+    `MT_PreAdd`.
+  - Outside that hierarchy, use `EModifierType.MT_PreAdd`.
+  - When the enum name is ambiguous, use the fully qualified form:
+    `Core.AttributeModifier.EModifierType.MT_PreAdd`.
 - Class literals, such as `class'SomeClass'`, and `None` in supported object-reference expressions.
 - Conditional expressions (`Condition ? WhenTrue : WhenFalse`), including compatible object branches whose result type is their nearest common ancestor.
 - Explicit casts among `byte`, `int`, `float`, and `bool`, and object casts such as `SomeClass(Expression)`.
@@ -369,7 +381,30 @@ General cross-package default-subobject inheritance and changing an inherited te
 
 ## Preprocessing
 
-UnrealScript preprocessing, including backtick macros, include directives, and conditional compilation, is not yet implemented. Provide source that the existing lexer and declaration parser can read directly.
+WPB supports file-local backtick macros with optional parameters.
+Define a macro before using it. Macro names and parameters are case-insensitive.
+
+```unrealscript
+`define DECLARE_INT_GETTER(Name, Value) \
+function int `{Name}() \
+{ \
+    return `{Value}; \
+}
+
+`DECLARE_INT_GETTER(GetAnswer, 42)
+```
+
+Use a trailing backslash to continue a definition onto the next line.
+Macro references support both backtick-name and braced backtick-name forms.
+Parameter references in replacement text also use backtick notation.
+
+Nested expansion is supported. Recursive expansion, incorrect argument counts,
+and unknown macros produce compilation errors. Expansion errors retain the
+invocation's source location.
+
+Quoted strings and name literals preserve literal backticks.
+
+Include directives and conditional compilation are not supported.
 
 ## Reporting a missing feature
 

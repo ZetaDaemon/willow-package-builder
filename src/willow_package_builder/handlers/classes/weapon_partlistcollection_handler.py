@@ -3,15 +3,17 @@ from __future__ import annotations
 from typing import ClassVar, Protocol, TypedDict, cast, override
 
 from willow_package_builder.games import TargetGame
-from willow_package_builder.handlers.classes.class_handler import ClassHandler
-from willow_package_builder.handlers.classes.weapon_partlist_handler import (
+from willow_package_builder.logging import error_context
+from willow_package_builder.upackage import FName, ReferencePath, UObject
+
+from .class_handler import ClassHandler
+from .weapon_partlist_handler import (
     CONSOLIDATED_ATTRIBUTE_INIT_DATA_NAME,
     AttributeInitializationData,
     PartGradeWeightData,
     consolidate_parts,
     normalise_initdata,
 )
-from willow_package_builder.upackage import FName, ReferencePath, UObject
 
 
 class WeaponCustomPartTypeData(TypedDict, total=False):
@@ -48,18 +50,12 @@ def resolve_part_data(
     data: WeaponCustomPartTypeData,
     consolidated_initdata: list[AttributeInitializationData],
     original_table_size: int,
-    *,
-    context: str,
 ) -> None:
     if "WeightedParts" not in data:
         return
 
-    consolidate_parts(
-        data["WeightedParts"],
-        consolidated_initdata,
-        original_table_size,
-        context=f"{context}.WeightedParts",
-    )
+    with error_context(field="WeightedParts"):
+        consolidate_parts(data["WeightedParts"], consolidated_initdata, original_table_size)
 
 
 class WeaponPartListCollectionDefinitionHandler[
@@ -109,9 +105,8 @@ class WeaponPartListCollectionDefinitionHandler[
             return
         self.validate_field(part_data_name)
         part_data = cast("WeaponCustomPartTypeData", getattr(self.reference, str(part_data_name)))
-        resolve_part_data(
-            part_data, consolidated_initdata, original_table_size, context=str(part_data_name)
-        )
+        with error_context(field=str(part_data_name)):
+            resolve_part_data(part_data, consolidated_initdata, original_table_size)
         self.build_property(part_data_name)
 
     @override

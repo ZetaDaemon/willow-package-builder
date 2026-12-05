@@ -1,10 +1,7 @@
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, cast
 
-from willow_package_builder.builder.build_component import BuildComponent
-from willow_package_builder.builder.classes.default_objects import DefaultObjectTemplate
 from willow_package_builder.compiler.semantics.types import ResolvedType, TypeCategory
-from willow_package_builder.compiler.syntax.declarations import DefaultObjectDeclaration
 from willow_package_builder.compiler.syntax.modifiers import VariableModifier
 from willow_package_builder.compiler.syntax.parser.defaults_parser import ArrayDefaults
 from willow_package_builder.logging import (
@@ -12,11 +9,11 @@ from willow_package_builder.logging import (
     UnknownPropertyError,
     ValueBuildError,
     WarningCode,
+    error_context,
     warn,
 )
 from willow_package_builder.package_config import collect_visible_packages
 from willow_package_builder.properties.merge import merge_values
-from willow_package_builder.properties.values import Value
 from willow_package_builder.upackage import (
     CORE_COMPONENT_PATH,
     DEFAULT_OBJECT_PREFIX,
@@ -24,11 +21,19 @@ from willow_package_builder.upackage import (
     ReferencePath,
 )
 
+from .build_component import BuildComponent
+from .classes.default_objects import DefaultObjectTemplate
+
 if TYPE_CHECKING:
-    from willow_package_builder.builder.classes.struct_builder import StructBuilder
-    from willow_package_builder.builder.objects.object_builder import ObjectBuilder
-    from willow_package_builder.builder.value_builder import ValueBuilder
-    from willow_package_builder.compiler.syntax.declarations import VariableDeclaration
+    from willow_package_builder.compiler.syntax.declarations import (
+        DefaultObjectDeclaration,
+        VariableDeclaration,
+    )
+    from willow_package_builder.properties.values import Value
+
+    from .classes.struct_builder import StructBuilder
+    from .objects.object_builder import ObjectBuilder
+    from .value_builder import ValueBuilder
 
 
 @dataclass
@@ -119,7 +124,6 @@ class DefaultsBuilder(BuildComponent):
             self.values,
             state=state,
             implicit_fixed_index=True,
-            allow_dump_fixups=config.directory not in self.context.build_packages,
             reference_base=cdo_path,
             reference_scope=self._default_object_scope(owner_class),
         )
@@ -192,32 +196,37 @@ class DefaultsBuilder(BuildComponent):
         if path in self._completed:
             return
 
-        self._begin(path)
-        try:
-            values = self._values_for(member.owner_class)
+        with (
+            error_context(
+                source=self.context.loader.source_path(member.owner_class),
+                location=declaration.location,
+            ),
+            error_context(label=f"Struct defaults {path}"),
+        ):
+            self._begin(path)
+            try:
+                values = self._values_for(member.owner_class)
 
-            for parent_owner, parent in self.struct.struct_hierarchy(path)[:-1]:
-                self.build_struct_defaults(parent_owner + parent.name)
+                for parent_owner, parent in self.struct.struct_hierarchy(path)[:-1]:
+                    self.build_struct_defaults(parent_owner + parent.name)
 
-            # Inline fields need their type defaults even when not explicitly assigned.
-            for variable in declaration.variables:
-                resolved = values.resolve_field_type(variable, member.owner_class)
-                self._prepare_type(resolved)
+                # Inline fields need their type defaults even when not explicitly assigned.
+                for variable in declaration.variables:
+                    resolved = values.resolve_field_type(variable, member.owner_class)
+                    self._prepare_type(resolved)
 
-            declaration.defaults = {}
+                declaration.defaults = {}
 
-            if declaration.parsed_defaults:
-                existing = self.struct.make_struct(path)
-                declaration.defaults = self._build_default_assignments(
-                    path, declaration.parsed_defaults, values, existing.values, is_struct=True
-                )
+                if declaration.parsed_defaults:
+                    existing = self.struct.make_struct(path)
+                    declaration.defaults = self._build_default_assignments(
+                        path, declaration.parsed_defaults, values, existing.values, is_struct=True
+                    )
 
-            self._completed.add(path)
-        except ValueBuildError as error:
-            msg = str(error)
-            raise CompilationError(msg) from error
-        finally:
-            self._active.pop()
+                self._completed.add(path)
+
+            finally:
+                self._active.pop()
 
     def build_class_defaults(self, class_path: ReferencePath) -> None:
         path = class_path
@@ -225,38 +234,42 @@ class DefaultsBuilder(BuildComponent):
             return
 
         declaration = self.context.references.classes[path]
-        self._begin(path)
-        try:
-            parent = self.context.parents[path]
-            if parent is not None:
-                self.build_class_defaults(parent)
+        with (
+            error_context(
+                source=self.context.loader.source_path(class_path), location=declaration.location
+            ),
+            error_context(label=f"Class defaults {class_path}"),
+        ):
+            self._begin(path)
+            try:
+                parent = self.context.parents[path]
+                if parent is not None:
+                    self.build_class_defaults(parent)
 
-            values = self._values_for(path)
+                values = self._values_for(path)
 
-            # Exported struct definitions need their records even if unused by fields.
-            for struct in declaration.structs:
-                self.build_struct_defaults(path + struct.name)
+                # Exported struct definitions need their records even if unused by fields.
+                for struct in declaration.structs:
+                    self.build_struct_defaults(path + struct.name)
 
-            for variable in declaration.variables:
-                if VariableModifier.NATIVE in variable.modifiers:
-                    continue
-                resolved = values.resolve_field_type(variable, path)
-                self._prepare_type(resolved)
+                for variable in declaration.variables:
+                    if VariableModifier.NATIVE in variable.modifiers:
+                        continue
+                    resolved = values.resolve_field_type(variable, path)
+                    self._prepare_type(resolved)
 
-            declaration.defaults = {}
+                declaration.defaults = {}
 
-            if declaration.parsed_defaults:
-                existing = self.objects.class_default_values(path)
-                declaration.defaults = self._build_default_assignments(
-                    path, declaration.parsed_defaults, values, existing, is_struct=False
-                )
+                if declaration.parsed_defaults:
+                    existing = self.objects.class_default_values(path)
+                    declaration.defaults = self._build_default_assignments(
+                        path, declaration.parsed_defaults, values, existing, is_struct=False
+                    )
 
-            self._completed.add(path)
-        except ValueBuildError as error:
-            msg = str(error)
-            raise CompilationError(msg) from error
-        finally:
-            self._active.pop()
+                self._completed.add(path)
+
+            finally:
+                self._active.pop()
 
     def _prepare_field_type(
         self, definition: VariableDeclaration, resolved: ResolvedType, raw_value: object
@@ -297,7 +310,7 @@ class DefaultsBuilder(BuildComponent):
         result: dict[FName, Value] = {}
         existing = existing.copy()
         visible = collect_visible_packages(values.config, self.context.packages)
-        reference_only = values.config.directory not in self.context.build_packages
+        reference_only = values.config.name in self.context.references.reference_packages
 
         for supplied_name, raw_value in properties.items():
             try:
@@ -316,13 +329,9 @@ class DefaultsBuilder(BuildComponent):
                 supplied = {supplied_name: raw_value}
 
                 if is_struct:
-                    built = values.build_struct_values(
-                        f"Struct defaults {path}", path, supplied, existing
-                    )
+                    built = values.build_struct_values(path, supplied, existing)
                 else:
-                    built = values.build_class_values(
-                        f"Class defaults {path}", path, supplied, existing
-                    )
+                    built = values.build_class_values(path, supplied, existing)
 
             except (ValueBuildError, UnknownPropertyError) as error:
                 if not reference_only:
@@ -432,42 +441,46 @@ class DefaultsBuilder(BuildComponent):
         seen: set[FName] = set()
 
         for declaration in declarations:
-            name = declaration.name
+            with (
+                error_context(
+                    source=self.context.loader.source_path(owner_class),
+                    location=declaration.location,
+                ),
+                error_context(label=f"Default object {owner_class}.{declaration.name}"),
+            ):
+                name = declaration.name
 
-            if name in seen:
-                msg = f"Duplicate default object {name} on {owner_class}"
-                raise CompilationError(msg, declaration.location)
+                if name in seen:
+                    msg = "Duplicate default object declaration"
+                    raise CompilationError(msg)
 
-            seen.add(name)
-            template = templates.get(name)
+                seen.add(name)
+                template = templates.get(name)
 
-            if declaration.class_name is None:
-                if template is None:
-                    msg = (
-                        f"Default object {name} on {owner_class} has no Class "
-                        "and does not override an inherited template"
+                if declaration.class_name is None:
+                    if template is None:
+                        msg = "Class is required when no inherited template exists"
+                        raise CompilationError(msg)
+                else:
+                    class_path, class_declaration = self.context.references.resolve_class(
+                        declaration.class_name, config.name, visible
                     )
-                    raise CompilationError(msg, declaration.location)
-            else:
-                class_path, class_declaration = self.context.references.resolve_class(
-                    declaration.class_name, config.name, visible
+
+                    if class_declaration.is_abstract:
+                        msg = f"Cannot construct abstract class {class_path}"
+                        raise CompilationError(msg)
+
+                    if template is None:
+                        template = DefaultObjectTemplate(class_path)
+                        templates[name] = template
+                    elif class_path != template.class_path:
+                        msg = (
+                            "Changing an inherited default object's class is not implemented\n"
+                            f"Existing: {template.class_path}; requested: {class_path}"
+                        )
+                        raise NotImplementedError(msg)
+
+                template.layers.append((owner_class, declaration))
+                self._apply_default_object_declarations(
+                    owner_class, declaration.children, template.children
                 )
-
-                if class_declaration.is_abstract:
-                    msg = f"Default object {name} cannot construct abstract class {class_path}"
-                    raise CompilationError(msg, declaration.location)
-
-                if template is None:
-                    template = DefaultObjectTemplate(class_path)
-                    templates[name] = template
-                elif class_path != template.class_path:
-                    msg = (
-                        f"Changing the class of inherited default object {name} "
-                        f"from {template.class_path} to {class_path} is not implemented yet"
-                    )
-                    raise NotImplementedError(msg)
-
-            template.layers.append((owner_class, declaration))
-            self._apply_default_object_declarations(
-                owner_class, declaration.children, template.children
-            )

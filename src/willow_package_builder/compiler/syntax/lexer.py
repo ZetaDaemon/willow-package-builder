@@ -3,10 +3,17 @@ from enum import Enum, auto
 from functools import cached_property
 from typing import override
 
-from willow_package_builder.compiler.syntax.keyword import Keyword
-from willow_package_builder.compiler.syntax.punctuation import Operator, Punctuation
-from willow_package_builder.logging import CompilationError
+from willow_package_builder.logging import CompilationError, SourceLocation, error_context
 from willow_package_builder.upackage import FName
+
+from .keyword import Keyword
+from .punctuation import Operator, Punctuation
+
+
+def _lexer_error(location: SourceLocation, message: str) -> CompilationError:
+    """Capture the original source position of a lexing error."""
+    with error_context(location=location):
+        return CompilationError(message)
 
 
 class TokenCategory(Enum):
@@ -71,8 +78,8 @@ class Token:
     def fname(self) -> FName:
         """Interpret an identifier as an Unreal name."""
         if self.category is not TokenCategory.IDENTIFIER:
-            msg = f"Expected an identifier, got {self} at {self.line}:{self.column}"
-            raise CompilationError(msg)
+            msg = f"Expected: identifier; received: {self}"
+            raise _lexer_error(SourceLocation(self.line, self.column), msg)
 
         return FName(self._text)
 
@@ -156,9 +163,27 @@ class Lexer:
     line: int = 1
     column: int = 1
 
-    def __init__(self, source: str) -> None:
+    def __init__(
+        self, source: str, *, source_locations: tuple[SourceLocation, ...] | None = None
+    ) -> None:
+        if source_locations is not None and len(source_locations) != len(source) + 1:
+            msg = "Source locations must include every character and EOF"
+            raise ValueError(msg)
+
         self.source = source
         self._source_length = len(source)
+        self._source_locations = source_locations
+        self.position = 0
+        self.line = 1
+        self.column = 1
+
+    @property
+    def location(self) -> SourceLocation:
+        """Return the original location at the current lexer position."""
+        if self._source_locations is not None:
+            return self._source_locations[self.position]
+
+        return SourceLocation(self.line, self.column)
 
     def peek(self, offset: int = 0) -> str:
         position = self.position + offset
@@ -224,8 +249,7 @@ class Lexer:
 
             # Block comment, including nested block comments.
             if character == "/" and self.peek(1) == "*":
-                line = self.line
-                column = self.column
+                location = self.location
 
                 self.advance()
                 self.advance()
@@ -233,8 +257,8 @@ class Lexer:
 
                 while depth:
                     if not self.peek():
-                        msg = f"Unterminated block comment at {line}:{column}"
-                        raise CompilationError(msg)
+                        msg = "Unterminated block comment"
+                        raise _lexer_error(location, msg)
 
                     if self.peek() == "/" and self.peek(1) == "*":
                         self.advance()
@@ -253,8 +277,9 @@ class Lexer:
 
     def _read_number(self) -> Token:
         start = self.position
-        line = self.line
-        column = self.column
+        location = self.location
+        line = location.line
+        column = location.column
 
         # Hexadecimal integer.
         if self.peek() == "0" and self.peek(1) in ("x", "X"):
@@ -266,8 +291,8 @@ class Lexer:
                 self.advance()
 
             if self.position == digits_start:
-                msg = f"Expected hexadecimal digits at {line}:{column}"
-                raise CompilationError(msg)
+                msg = "Expected hexadecimal digits"
+                raise _lexer_error(location, msg)
 
             return Token(TokenCategory.INTEGER, self.source[start : self.position], line, column)
 
@@ -298,15 +323,16 @@ class Lexer:
                 self.advance()
 
             if self.position == digits_start:
-                msg = f"Expected exponent digits at {line}:{column}"
-                raise CompilationError(msg)
+                msg = "Expected exponent digits"
+                raise _lexer_error(location, msg)
 
         return Token(category, self.source[start : self.position], line, column)
 
     def _read_quoted(self) -> Token:
         start = self.position
-        line = self.line
-        column = self.column
+        location = self.location
+        line = location.line
+        column = location.column
         quote = self.advance()
 
         category = TokenCategory.STRING if quote == '"' else TokenCategory.NAME
@@ -315,8 +341,8 @@ class Lexer:
             character = self.peek()
 
             if not character or character in ("\r", "\n"):
-                msg = f"Unterminated quoted literal at {line}:{column}"
-                raise CompilationError(msg)
+                msg = "Unterminated quoted literal"
+                raise _lexer_error(location, msg)
 
             self.advance()
 
@@ -327,8 +353,8 @@ class Lexer:
                 escaped = self.peek()
 
                 if not escaped or escaped in ("\r", "\n"):
-                    msg = f"Unterminated escape sequence at {line}:{column}"
-                    raise CompilationError(msg)
+                    msg = "Unterminated escape sequence"
+                    raise _lexer_error(location, msg)
 
                 self.advance()
 
@@ -338,8 +364,9 @@ class Lexer:
         self._skip_trivia()
 
         start = self.position
-        line = self.line
-        column = self.column
+        location = self.location
+        line = location.line
+        column = location.column
         character = self.peek()
 
         if not character:
@@ -379,8 +406,8 @@ class Lexer:
 
                 return Token(TokenCategory.SYMBOL, operator, line, column)
 
-        msg = f"Unexpected character {character!r} at {line}:{column}"
-        raise CompilationError(msg)
+        msg = f"Unexpected character {character!r}"
+        raise _lexer_error(location, msg)
 
     def tokenize(self) -> list[Token]:
         tokens: list[Token] = []

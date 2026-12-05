@@ -2,7 +2,6 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Literal
 
-from willow_package_builder.compiler.semantics.reference_database import PRIMITIVE_TYPES
 from willow_package_builder.compiler.syntax.declarations import (
     FunctionDeclaration,
     OperatorCategory,
@@ -40,11 +39,7 @@ from willow_package_builder.compiler.syntax.lexer import Token, TokenCategory
 from willow_package_builder.compiler.syntax.modifiers import FunctionModifier, ParameterModifier
 from willow_package_builder.compiler.syntax.punctuation import Operator
 from willow_package_builder.games import get_game
-from willow_package_builder.logging import (
-    CompilationError,
-    UnknownPropertyError,
-    declaration_context,
-)
+from willow_package_builder.logging import CompilationError, UnknownPropertyError, error_context
 from willow_package_builder.package_config import collect_visible_packages
 from willow_package_builder.upackage import (
     CLASS_CLASS_NAME,
@@ -419,27 +414,31 @@ class ExpressionResolver:
 
         return target, selector
 
-    def resolve_class_enum_member(
-        self, class_path: ReferencePath, enum_name: FName, member_name: FName
-    ) -> EnumMemberExpression:
-        """Resolve an enum member declared on an explicit class."""
-        owner = self.resolve_class_literal(class_path)
-        member = self.context.references.resolve_enum(owner, enum_name, self.context.parents)
-        declaration = member.declaration
-
-        if member_name not in declaration.members:
-            msg = f"Unknown enum member {member_name} in {member.owner_class + enum_name}"
-            raise CompilationError(msg)
-
-        return EnumMemberExpression(
-            member.owner_class + declaration.name, declaration.members.index(member_name)
-        )
-
-    def resolve_qualified_enum_member(
-        self, enum_name: FName, member_name: FName
+    def resolve_enum_value(
+        self, reference: ReferencePath | FName, *, expected_enum: ReferencePath | None = None
     ) -> EnumMemberExpression | None:
+        """Resolve an enum value using its written name and available context."""
+        if (
+            isinstance(reference, ReferencePath)
+            and reference.outer is not None
+            and not reference.outer.is_none()
+        ):
+            return self._resolve_qualified_enum_member(reference)
+
+        name = reference.name if isinstance(reference, ReferencePath) else reference
+
+        if expected_enum is not None:
+            return self._resolve_enum_member_hint(name, expected_enum)
+
+        return self._resolve_bare_enum_member(name)
+
+    def _resolve_qualified_enum_member(
+        self, enum_reference: ReferencePath
+    ) -> EnumMemberExpression | None:
+        # A variable takes precedence over interpreting a dotted expression
+        # as an enum reference.
         try:
-            self.scope.resolve_variable(enum_name)
+            self.scope.resolve_variable(enum_reference.base)
         except UnknownPropertyError:
             pass
         else:
@@ -447,31 +446,46 @@ class ExpressionResolver:
 
         references = self.context.references
         parents = self.context.parents
-        resolved = references.find_member_type(self.scope.class_path, enum_name, parents)
+        package = self.scope.class_path.get_outer().name
+        visible = self._visibility[package]
+        enum_reference, member_name = enum_reference.split(require_outer=True)
 
-        if resolved is None:
-            package = self.scope.class_path.get_outer().name
-            resolved = references.find_visible_member_type(
-                enum_name, package, self._visibility[package]
-            )
+        if enum_reference.outer is None:
+            enum_name = enum_reference.name
+            resolved = references.find_member_type(self.scope.class_path, enum_name, parents)
+
+            if resolved is None:
+                resolved = references.find_visible_member_type(enum_name, package, visible)
+        else:
+            # PackageName.ClassName.EnumName
+            if len(enum_reference.full_split()) != 3:  # noqa: PLR2004
+                return None
+
+            owner, enum_name = enum_reference.split(require_outer=True)
+            if owner not in references.classes:
+                return None
+
+            owner = references.resolve_class_path(owner, package, visible)
+            resolved = references.find_member_type(owner, enum_name, parents)
 
         if resolved is None or resolved.category is not TypeCategory.ENUM:
             return None
 
         path = resolved.declaration_path
         if path is None:
-            msg = f"Enum {enum_name} has no declaration path"
+            msg = f"Enum {enum_reference} has no declaration path"
             raise ValueError(msg)
 
-        owner, name = path.split(require_outer=True)
-        enum = references.resolve_enum(owner, name, parents).declaration
-        if member_name not in enum.members:
+        owner, enum_name = path.split(require_outer=True)
+        declaration = references.resolve_enum(owner, enum_name, parents).declaration
+
+        if member_name not in declaration.members:
             msg = f"Unknown enum member {member_name} in {path}"
             raise CompilationError(msg)
 
-        return EnumMemberExpression(path, enum.members.index(member_name))
+        return EnumMemberExpression(path, declaration.members.index(member_name))
 
-    def resolve_enum_member_hint(
+    def _resolve_enum_member_hint(
         self, name: FName, enum_path: ReferencePath
     ) -> EnumMemberExpression | None:
         try:
@@ -481,14 +495,21 @@ class ExpressionResolver:
         else:
             return None
 
+        references = self.context.references
+        parents = self.context.parents
         owner, enum_name = enum_path.split(require_outer=True)
-        enum = self.context.references.resolve_enum(
-            owner, enum_name, self.context.parents
-        ).declaration
-        if name not in enum.members:
+        member = references.resolve_enum(owner, enum_name, parents)
+
+        if not references.is_subclass(self.scope.class_path, member.owner_class, parents):
             return None
 
-        return EnumMemberExpression(enum_path, enum.members.index(name))
+        declaration = member.declaration
+        if name not in declaration.members:
+            return None
+
+        return EnumMemberExpression(
+            member.owner_class + declaration.name, declaration.members.index(name)
+        )
 
     def resolve_numeric_constant(
         self, name: FName, *, class_path: ReferencePath | None = None
@@ -535,7 +556,7 @@ class ExpressionResolver:
 
         return None
 
-    def resolve_bare_enum_member(self, name: FName) -> EnumMemberExpression | None:
+    def _resolve_bare_enum_member(self, name: FName) -> EnumMemberExpression | None:
         try:
             self.scope.resolve_variable(name)
         except UnknownPropertyError:
@@ -1075,10 +1096,9 @@ class ExpressionResolver:
 
         package_name = class_path.outer.name
 
-        owner = class_path
-        path = owner + self.scope.function.name + declaration.name
-
-        with declaration_context(path, declaration.location):
+        with error_context(
+            source=self.context.loader.source_path(class_path), location=declaration.location
+        ):
             declaration.array_dimension = self.context.references.resolve_array_dimension(
                 name, class_path, self._visibility[package_name], self.context.parents
             )
