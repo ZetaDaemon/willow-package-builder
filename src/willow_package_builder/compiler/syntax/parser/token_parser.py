@@ -3,7 +3,7 @@ from functools import cache
 from willow_package_builder.compiler.syntax.keyword import Keyword, KeywordEnum
 from willow_package_builder.compiler.syntax.lexer import Token, TokenCategory
 from willow_package_builder.compiler.syntax.punctuation import Operator, Punctuation
-from willow_package_builder.logging import CompilationError, SourceLocation, error_context
+from willow_package_builder.logging import CompilationError, error_context
 from willow_package_builder.upackage import ReferencePath
 
 
@@ -14,7 +14,7 @@ def keyword_enum_members[E: KeywordEnum](enum_type: type[E]) -> dict[Keyword, E]
 
 def _token_error(token: Token, message: str) -> CompilationError:
     """Capture the offending token's original source position."""
-    with error_context(location=SourceLocation(token.line, token.column)):
+    with error_context(location=token.location):
         return CompilationError(message)
 
 

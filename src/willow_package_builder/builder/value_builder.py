@@ -10,13 +10,7 @@ from willow_package_builder.compiler.syntax.parser.defaults_parser import (
     ArrayDefaultOperationCategory,
     ArrayDefaults,
 )
-from willow_package_builder.logging import (
-    CompilationError,
-    ValueBuildError,
-    WarningCode,
-    error_context,
-    warn,
-)
+from willow_package_builder.logging import CompilationError, ValueBuildError, WarningCode, error_context, warn
 from willow_package_builder.package_config import collect_visible_packages
 from willow_package_builder.properties.reference_text import parse_reference_text
 from willow_package_builder.properties.values import (
@@ -34,13 +28,7 @@ from willow_package_builder.properties.values import (
     StructValue,
     Value,
 )
-from willow_package_builder.upackage import (
-    CORE_CLASS_PATH,
-    INT32_MAX,
-    UINT8_MAX,
-    FName,
-    ReferencePath,
-)
+from willow_package_builder.upackage import CORE_CLASS_PATH, INT32_MAX, UINT8_MAX, FName, ReferencePath
 
 from .build_component import BuildComponent
 
@@ -64,9 +52,7 @@ class ValueBuilder(BuildComponent):
     known_archetype_properties: frozenset[FName] = field(default_factory=frozenset)
     reference_scope: Mapping[FName, ReferencePath] = field(default_factory=dict, kw_only=True)
 
-    def _build_object_value(
-        self, value: object, resolved_type: ResolvedType
-    ) -> ObjectValue | NullValue:
+    def _build_object_value(self, value: object, resolved_type: ResolvedType) -> ObjectValue | NullValue:
         if value is None:
             return NullValue()
 
@@ -77,9 +63,7 @@ class ValueBuilder(BuildComponent):
             annotation = None
             path = value
         elif isinstance(value, str) and value.strip():
-            annotation, path = parse_reference_text(
-                value, reference_base=self.reference_base, yaml_root=self.yaml_root
-            )
+            annotation, path = parse_reference_text(value, reference_base=self.reference_base, yaml_root=self.yaml_root)
         else:
             msg = f"Expected an object reference or null, got {value!r}"
             raise ValueBuildError(msg)
@@ -116,14 +100,10 @@ class ValueBuilder(BuildComponent):
         visible = collect_visible_packages(self.config, self.context.packages)
 
         try:
-            path = self.context.references.resolve_class_path(
-                path, self.config.name, visible, include_intrinsics=True
-            )
+            path = self.context.references.resolve_class_path(path, self.config.name, visible, include_intrinsics=True)
         except CompilationError as error:
             msg = error.args[0]
-            raise ValueBuildError(
-                msg, location=error.location, context=error.context, frames=error.frames
-            ) from error
+            raise ValueBuildError(msg, location=error.location, context=error.context, frames=error.frames) from error
 
         return ObjectValue(annotation, path)
 
@@ -155,6 +135,7 @@ class ValueBuilder(BuildComponent):
     ) -> StructValue:
         match value:
             case ():
+                # pyrefly: ignore[implicit-any-empty-container]
                 value = {}
             case _:
                 pass
@@ -203,9 +184,7 @@ class ValueBuilder(BuildComponent):
             msg = str(error)
             raise ValueBuildError(msg) from error
 
-    def build_value(
-        self, value: object, resolved_type: ResolvedType, existing: Value | None = None
-    ) -> Value:
+    def build_value(self, value: object, resolved_type: ResolvedType, existing: Value | None = None) -> Value:
         """Convert Python data into a value of its declared type."""
         match resolved_type.category, value:
             case TypeCategory.INT, int() if not isinstance(value, bool):
@@ -236,9 +215,7 @@ class ValueBuilder(BuildComponent):
 
             case TypeCategory.ENUM, (str() | FName()):
                 try:
-                    return self.enums.construct_value(
-                        IdentifierValue(ReferencePath(value)), resolved_type
-                    )
+                    return self.enums.construct_value(IdentifierValue(ReferencePath(value)), resolved_type)
                 except ValueError as error:
                     msg = str(error)
                     raise ValueBuildError(msg) from error
@@ -285,11 +262,7 @@ class ValueBuilder(BuildComponent):
         raise ValueBuildError(msg)
 
     def build_field_value(
-        self,
-        definition: VariableDeclaration,
-        value: object,
-        resolved_type: ResolvedType,
-        existing: Value | None = None,
+        self, definition: VariableDeclaration, value: object, resolved_type: ResolvedType, existing: Value | None = None
     ) -> Value:
         if isinstance(value, ArrayDefaults):
             return self._build_indexed_array_value(definition, value, resolved_type, existing)
@@ -299,11 +272,7 @@ class ValueBuilder(BuildComponent):
 
         if self.implicit_fixed_index and not isinstance(value, list):
             indexed = ArrayDefaults(
-                updates=[
-                    ArrayDefaultOperation(
-                        ArrayDefaultOperationCategory.SET_INDEX, values=(value,), index=0
-                    )
-                ]
+                updates=[ArrayDefaultOperation(ArrayDefaultOperationCategory.SET_INDEX, values=(value,), index=0)]
             )
             return self._build_indexed_array_value(definition, indexed, resolved_type, existing)
 
@@ -332,15 +301,11 @@ class ValueBuilder(BuildComponent):
         for index, element in enumerate(value):
             with error_context(index=index):
                 result.elements.append(
-                    self.build_value(
-                        element, resolved_type, None if previous is None else previous[index]
-                    )
+                    self.build_value(element, resolved_type, None if previous is None else previous[index])
                 )
         return result
 
-    def resolve_field_type(
-        self, definition: VariableDeclaration, owner_class: ReferencePath
-    ) -> ResolvedType:
+    def resolve_field_type(self, definition: VariableDeclaration, owner_class: ReferencePath) -> ResolvedType:
         if owner_class.outer is None:
             msg = f"Expected fully qualified class, got {owner_class}"
             raise ValueError(msg)
@@ -348,18 +313,11 @@ class ValueBuilder(BuildComponent):
         config = next(config for config in self.context.packages if config.name == package_name)
         visible = collect_visible_packages(config, self.context.packages)
 
-        with error_context(
-            source=self.context.loader.source_path(owner_class), location=definition.location
-        ):
-            return self.context.references.resolve_type(
-                definition.type_ref, owner_class, visible, self.context.parents
-            )
+        with error_context(source=self.context.loader.source_path(owner_class), location=definition.location):
+            return self.context.references.resolve_type(definition.type_ref, owner_class, visible, self.context.parents)
 
     def build_class_values(
-        self,
-        class_path: ReferencePath,
-        properties: dict[FName, object],
-        defaults: dict[FName, Value] | None = None,
+        self, class_path: ReferencePath, properties: dict[FName, object], defaults: dict[FName, Value] | None = None
     ) -> dict[FName, Value]:
         """Convert supplied class properties into typed values."""
         result: dict[FName, Value] = {}
@@ -367,9 +325,7 @@ class ValueBuilder(BuildComponent):
         for supplied_name, raw_value in properties.items():
             with error_context(field=str(supplied_name)):
                 try:
-                    member = self.context.references.resolve_variable(
-                        class_path, supplied_name, self.context.parents
-                    )
+                    member = self.context.references.resolve_variable(class_path, supplied_name, self.context.parents)
                     definition = member.declaration
                     resolved = self.resolve_field_type(definition, member.owner_class)
                 except CompilationError as error:
@@ -395,10 +351,7 @@ class ValueBuilder(BuildComponent):
         return result
 
     def build_struct_values(
-        self,
-        struct_path: ReferencePath,
-        properties: dict[FName, object],
-        defaults: dict[FName, Value] | None = None,
+        self, struct_path: ReferencePath, properties: dict[FName, object], defaults: dict[FName, Value] | None = None
     ) -> dict[FName, Value]:
         """Convert supplied struct fields into typed values."""
         if struct_path.outer is None or struct_path.outer.outer is None:
@@ -449,9 +402,7 @@ class ValueBuilder(BuildComponent):
             )
         except CompilationError as error:
             msg = error.args[0]
-            raise ValueBuildError(
-                msg, location=error.location, context=error.context, frames=error.frames
-            ) from error
+            raise ValueBuildError(msg, location=error.location, context=error.context, frames=error.frames) from error
 
         if not self.context.references.is_subclass(path, expected_class, self.context.parents):
             msg = f"Reference annotation {path} does not extend {expected_class}"
@@ -460,12 +411,7 @@ class ValueBuilder(BuildComponent):
         return path
 
     def _apply_array_default_operation(
-        self,
-        array: ArrayValue,
-        update: ArrayDefaultOperation,
-        element_type: ResolvedType,
-        *,
-        fixed: bool,
+        self, array: ArrayValue, update: ArrayDefaultOperation, element_type: ResolvedType, *, fixed: bool
     ) -> None:
         category = update.category
         elements = array.elements
@@ -503,11 +449,7 @@ class ValueBuilder(BuildComponent):
             case ArrayDefaultOperationCategory.REMOVE:
                 (raw_value,) = update.values
                 search = self.build_value(raw_value, element_type)
-                elements[:] = [
-                    element
-                    for element in elements
-                    if not self._array_default_values_match(element, search)
-                ]
+                elements[:] = [element for element in elements if not self._array_default_values_match(element, search)]
 
             case ArrayDefaultOperationCategory.REPLACE:
                 raw_search, raw_replacement = update.values
@@ -528,11 +470,7 @@ class ValueBuilder(BuildComponent):
         return left == right
 
     def _build_indexed_array_value(
-        self,
-        definition: VariableDeclaration,
-        value: ArrayDefaults,
-        resolved_type: ResolvedType,
-        existing: Value | None,
+        self, definition: VariableDeclaration, value: ArrayDefaults, resolved_type: ResolvedType, existing: Value | None
     ) -> ArrayValue:
         fixed = definition.array_dimension > 1
 
@@ -555,10 +493,7 @@ class ValueBuilder(BuildComponent):
             result = deepcopy(existing)
         elif fixed:
             result = ArrayValue(
-                [
-                    self.struct_builder.initial_value(element_type)
-                    for _ in range(definition.array_dimension)
-                ]
+                [self.struct_builder.initial_value(element_type) for _ in range(definition.array_dimension)]
             )
         else:
             result = ArrayValue()
@@ -568,35 +503,23 @@ class ValueBuilder(BuildComponent):
             raise ValueError(msg)
 
         for update in value.updates:
-            location_context = (
-                error_context(location=update.location)
-                if update.location is not None
-                else nullcontext()
-            )
-            index_context = (
-                error_context(index=update.index) if update.index is not None else nullcontext()
-            )
+            location_context = error_context(location=update.location) if update.location is not None else nullcontext()
+            index_context = error_context(index=update.index) if update.index is not None else nullcontext()
 
             with location_context, index_context:
                 self._apply_array_default_operation(result, update, element_type, fixed=fixed)
 
         return result
 
-    def _warn_external_binary_defaults(
-        self, struct_path: ReferencePath, supplied: dict[FName, Value]
-    ) -> None:
+    def _warn_external_binary_defaults(self, struct_path: ReferencePath, supplied: dict[FName, Value]) -> None:
         """Warn about unavailable defaults needed by serialized binary structs."""
         if self.external_archetype is None:
             return
 
         hierarchy = self.struct_builder.struct_hierarchy(struct_path)
-        binary = any(
-            requires_binary_struct(declaration, self.package.flags) for _, declaration in hierarchy
-        )
+        binary = any(requires_binary_struct(declaration, self.package.flags) for _, declaration in hierarchy)
         fields = {
-            variable.name: (owner, variable)
-            for owner, declaration in hierarchy
-            for variable in declaration.variables
+            variable.name: (owner, variable) for owner, declaration in hierarchy for variable in declaration.variables
         }
         missing = fields.keys() - supplied.keys()
 

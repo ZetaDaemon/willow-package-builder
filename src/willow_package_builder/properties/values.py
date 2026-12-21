@@ -1,8 +1,12 @@
 from abc import ABC
+from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
-from willow_package_builder.upackage import NONE_NAME, FName, ReferencePath
+from willow_package_builder.upackage import NONE_NAME, ReferencePath
+
+if TYPE_CHECKING:
+    from willow_package_builder.upackage import FName
 
 
 class Value(ABC):
@@ -67,6 +71,13 @@ class ObjectValue(Value):
 class ArrayValue(Value):
     elements: list[Value] = field(default_factory=list)
 
+    def __deepcopy__(self, memo: dict[int, object]) -> ArrayValue:
+        """Copy the elements while preserving shared references and cycles."""
+        result = ArrayValue()
+        memo[id(self)] = result
+        result.elements = deepcopy(self.elements, memo)
+        return result
+
 
 @dataclass(frozen=True)
 class EmptyValue(ImmutableValue):
@@ -77,6 +88,13 @@ class EmptyValue(ImmutableValue):
 class StructValue(Value):
     values: dict[FName, Value] = field(default_factory=dict)
     struct_path: ReferencePath | None = field(default=None, kw_only=True)
+
+    def __deepcopy__(self, memo: dict[int, object]) -> StructValue:
+        """Copy the fields while sharing the immutable struct path."""
+        result = StructValue(struct_path=self.struct_path)
+        memo[id(self)] = result
+        result.values = deepcopy(self.values, memo)
+        return result
 
 
 @dataclass(frozen=True)

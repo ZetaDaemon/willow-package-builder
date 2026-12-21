@@ -10,13 +10,7 @@ from willow_package_builder.builder.build_component import BuildComponent
 from willow_package_builder.compiler.semantics.types import ResolvedType, TypeCategory
 from willow_package_builder.compiler.syntax.modifiers import VariableModifier
 from willow_package_builder.handlers.registry import get_class_handler
-from willow_package_builder.logging import (
-    CompilationError,
-    UnknownPropertyError,
-    ValueBuildError,
-    error_context,
-    info,
-)
+from willow_package_builder.logging import CompilationError, UnknownPropertyError, ValueBuildError, error_context, info
 from willow_package_builder.logging.diagnostics import ObjectDefinitionError
 from willow_package_builder.objects.definitions import (
     Definition,
@@ -27,20 +21,11 @@ from willow_package_builder.objects.definitions import (
 from willow_package_builder.objects.reader import walk_objects_directory
 from willow_package_builder.package_config import OBJECTS_DIRECTORY_NAME, collect_visible_packages
 from willow_package_builder.payloads.class_payload import ClassFlags, UClassPayload
-from willow_package_builder.payloads.instance_payload import (
-    ComponentTemplatePayload,
-    ObjectInstancePayload,
-)
+from willow_package_builder.payloads.instance_payload import ComponentTemplatePayload, ObjectInstancePayload
 from willow_package_builder.properties.merge import merge_values
 from willow_package_builder.properties.object_references import import_external_object
 from willow_package_builder.properties.reference_text import parse_reference_text
-from willow_package_builder.properties.values import (
-    ArrayValue,
-    DelegateValue,
-    ObjectValue,
-    StructValue,
-    Value,
-)
+from willow_package_builder.properties.values import ArrayValue, DelegateValue, ObjectValue, StructValue, Value
 from willow_package_builder.upackage import (
     CORE_COMPONENT_PATH,
     CORE_PACKAGE_CLASS_PATH,
@@ -58,12 +43,13 @@ if TYPE_CHECKING:
     from willow_package_builder.builder.classes.struct_builder import StructBuilder
     from willow_package_builder.builder.references import PackageReferences
     from willow_package_builder.builder.value_builder import ValueBuilder
-    from willow_package_builder.compiler.syntax.declarations import (
-        ClassDeclaration,
-        TypeReference,
-        VariableDeclaration,
-    )
+    from willow_package_builder.compiler.syntax.declarations import ClassDeclaration, TypeReference, VariableDeclaration
     from willow_package_builder.handlers.classes.class_handler import ClassHandler
+
+_DEFINITION_OBJECT_FLAGS = {
+    ObjectDefinitionFlag.PUBLIC: ObjectFlags.PUBLIC,
+    ObjectDefinitionFlag.ARCHETYPE_OBJECT: ObjectFlags.ARCHETYPE_OBJECT,
+}
 
 
 @dataclass
@@ -81,18 +67,14 @@ def _remap_default_properties(
         match value:
             case ObjectValue():
                 path = remap.get(value.path, value.path)
-                reference = (
-                    None if value.reference is None else remap.get(value.reference, value.reference)
-                )
+                reference = None if value.reference is None else remap.get(value.reference, value.reference)
                 return replace(value, path=path, reference=reference)
             case DelegateValue():
                 return replace(value, target=remap.get(value.target, value.target))
             case ArrayValue():
                 return ArrayValue([remap_value(element) for element in value.elements])
             case StructValue():
-                return replace(
-                    value, values={name: remap_value(item) for name, item in value.values.items()}
-                )
+                return replace(value, values={name: remap_value(item) for name, item in value.values.items()})
             case _:
                 return deepcopy(value)
 
@@ -121,9 +103,10 @@ class ObjectBuilder(BuildComponent):
     definitions: list[Definition] = field(default_factory=list, init=False)
     exports: dict[Definition, UObject] = field(default_factory=dict, init=False)
 
-    _instancing_fields: dict[
-        ReferencePath, tuple[tuple[ReferencePath, VariableDeclaration], ...]
-    ] = field(default_factory=dict, init=False, repr=False)
+    _definition_references: dict[Definition, ReferencePath] = field(default_factory=dict, init=False, repr=False)
+    _instancing_fields: dict[ReferencePath, tuple[tuple[ReferencePath, VariableDeclaration], ...]] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     _instancing_field_types: dict[tuple[ReferencePath, FName], ResolvedType] = field(
         default_factory=dict, init=False, repr=False
@@ -131,9 +114,7 @@ class ObjectBuilder(BuildComponent):
     _property_default_values: dict[tuple[ReferencePath, FName], Value] = field(
         default_factory=dict, init=False, repr=False
     )
-    _archetype_chains: dict[ReferencePath, tuple[UObject, ...]] = field(
-        default_factory=dict, init=False, repr=False
-    )
+    _archetype_chains: dict[ReferencePath, tuple[UObject, ...]] = field(default_factory=dict, init=False, repr=False)
 
     def _register_generated_object(
         self, definition: ObjectDefinition, registered: dict[ReferencePath, Definition]
@@ -142,10 +123,7 @@ class ObjectBuilder(BuildComponent):
         outer = definition.outer
 
         if outer is None or registered.get(outer.reference) is not outer:
-            msg = (
-                f"Generated object {definition.name} requires "
-                "an already registered outer definition"
-            )
+            msg = f"Generated object {definition.name} requires an already registered outer definition"
             raise ValueError(msg)
 
         path = definition.reference
@@ -173,12 +151,12 @@ class ObjectBuilder(BuildComponent):
                 continue
 
             if isinstance(definition.outer, FolderDefinition):
-                definition.flags |= {ObjectDefinitionFlag.PUBLIC, ObjectDefinitionFlag.KEEP_ALIVE}
+                definition.flags |= {ObjectDefinitionFlag.PUBLIC}
+                if ObjectDefinitionFlag.NO_KEEP_ALIVE not in definition.flags:
+                    definition.flags |= {ObjectDefinitionFlag.KEEP_ALIVE}
 
             class_path, _ = self._resolve_definition_class(definition, visible)
-            handler_type = get_class_handler(
-                class_path, self.context.references, self.context.parents
-            )
+            handler_type = get_class_handler(class_path, self.context.references, self.context.parents)
 
             if handler_type is None:
                 definition.handler = None
@@ -203,12 +181,17 @@ class ObjectBuilder(BuildComponent):
 
     def construct_objects(self) -> None:
         visible = collect_visible_packages(self.config, self.context.packages)
+        external = self.context.external_package_names(self.config)
 
         for definition in self.definitions:
-            if definition.outer is None:
-                outer = ReferencePath()
-            else:
-                outer = self.exports[definition.outer].reference()
+            outer = ReferencePath() if definition.outer is None else self._definition_references[definition.outer]
+
+            if isinstance(definition, FolderDefinition) and definition.outer is None and definition.name in external:
+                reference = self.references.ensure_import(
+                    definition.name, ReferencePath(), *CORE_PACKAGE_CLASS_PATH.full_split()
+                )
+                self._definition_references[definition] = reference
+                continue
 
             export_flags = ExportFlags.NONE
             flags = ObjectFlags.DEFAULT_EXPORT
@@ -224,8 +207,9 @@ class ObjectBuilder(BuildComponent):
                         export_flags = ExportFlags.FORCED_EXPORT
 
                 case ObjectDefinition():
-                    if ObjectDefinitionFlag.PUBLIC in definition.flags:
-                        flags |= ObjectFlags.PUBLIC
+                    for definition_flag, object_flag in _DEFINITION_OBJECT_FLAGS.items():
+                        if definition_flag in definition.flags:
+                            flags |= object_flag
 
                     if definition.outer is None:
                         with (
@@ -239,9 +223,7 @@ class ObjectBuilder(BuildComponent):
                             msg = "Objects must be placed inside a logical package directory"
                             raise ObjectDefinitionError(msg)
 
-                    class_path, class_declaration = self._resolve_definition_class(
-                        definition, visible
-                    )
+                    class_path, class_declaration = self._resolve_definition_class(definition, visible)
 
                     if class_declaration.is_abstract:
                         with (
@@ -257,9 +239,7 @@ class ObjectBuilder(BuildComponent):
                             raise ObjectDefinitionError(msg)
 
                     object_class = self.references.class_object_reference(class_path)
-                    archetype = self.references.class_object_reference(
-                        class_path, default_object=True
-                    )
+                    archetype = self.references.class_object_reference(class_path, default_object=True)
 
                 case _:
                     msg = f"Got unknown definition {definition}"
@@ -273,6 +253,7 @@ class ObjectBuilder(BuildComponent):
                 obj.source_location = definition.location
                 obj.source_locations = definition.source_locations
             self.exports[definition] = obj
+            self._definition_references[definition] = obj.reference()
 
     def property_default_value(self, class_path: ReferencePath, name: FName) -> Value:
         key = (class_path, name)
@@ -296,16 +277,11 @@ class ObjectBuilder(BuildComponent):
             initial = self.struct_builder.initial_value(resolved)
         else:
             initial = ArrayValue(
-                [
-                    self.struct_builder.initial_value(resolved)
-                    for _ in range(definition.array_dimension)
-                ]
+                [self.struct_builder.initial_value(resolved) for _ in range(definition.array_dimension)]
             )
 
         values = {name: initial}
-        hierarchy = list(
-            self.context.references.iter_class_hierarchy(class_path, self.context.parents)
-        )
+        hierarchy = list(self.context.references.iter_class_hierarchy(class_path, self.context.parents))
 
         for _, declaration in reversed(hierarchy):
             if name in declaration.defaults:
@@ -315,9 +291,7 @@ class ObjectBuilder(BuildComponent):
         self._property_default_values[key] = result
         return deepcopy(result)
 
-    def _build_properties(
-        self, definition: ObjectDefinition, visible_packages: set[FName]
-    ) -> dict[FName, Value]:
+    def _build_properties(self, definition: ObjectDefinition, visible_packages: set[FName]) -> dict[FName, Value]:
         class_path, _ = self._resolve_definition_class(definition, visible_packages)
 
         properties = definition.properties
@@ -332,9 +306,7 @@ class ObjectBuilder(BuildComponent):
         for supplied_name in properties:
             with error_context(field=str(supplied_name)):
                 try:
-                    member = self.context.references.resolve_variable(
-                        class_path, supplied_name, self.context.parents
-                    )
+                    member = self.context.references.resolve_variable(class_path, supplied_name, self.context.parents)
                     var_declaration = member.declaration
                     resolved = self.values.resolve_field_type(var_declaration, member.owner_class)
                 except CompilationError as error:
@@ -345,9 +317,7 @@ class ObjectBuilder(BuildComponent):
 
                 if resolved.category is TypeCategory.STRUCT:
                     name = var_declaration.name
-                    defaults[name] = self.archetype_property_value(
-                        self.exports[definition], class_path, name
-                    )
+                    defaults[name] = self.archetype_property_value(self.exports[definition], class_path, name)
 
         obj = self.exports[definition]
         values = replace(
@@ -434,9 +404,7 @@ class ObjectBuilder(BuildComponent):
                     error_context(label=f"Object {definition.reference}"),
                 ):
                     try:
-                        if get_build_settings().log_objects and isinstance(
-                            definition.outer, FolderDefinition
-                        ):
+                        if get_build_settings().log_objects and isinstance(definition.outer, FolderDefinition):
                             info(f"Building object {self.package.format_object(obj)}")
 
                         payload.properties = self._build_properties(definition, visible)
@@ -481,9 +449,7 @@ class ObjectBuilder(BuildComponent):
             object_class,
             archetype=ReferencePath() if archetype is None else archetype,
             export_flags=export_flags,
-            payload=ObjectInstancePayload(
-                class_path, self.context, {} if properties is None else deepcopy(properties)
-            ),
+            payload=ObjectInstancePayload(class_path, self.context, {} if properties is None else deepcopy(properties)),
         )
 
         self.package.add_export(obj)
@@ -491,9 +457,7 @@ class ObjectBuilder(BuildComponent):
 
     def class_default_values(self, class_path: ReferencePath) -> dict[FName, Value]:
         values: dict[FName, Value] = {}
-        hierarchy = list(
-            self.context.references.iter_class_hierarchy(class_path, self.context.parents)
-        )
+        hierarchy = list(self.context.references.iter_class_hierarchy(class_path, self.context.parents))
 
         for owner, declaration in reversed(hierarchy):
             package_name = owner.get_outer().name
@@ -509,18 +473,13 @@ class ObjectBuilder(BuildComponent):
                 if name in values:
                     continue
 
-                resolved = self.context.references.resolve_type(
-                    variable.type_ref, owner, visible, self.context.parents
-                )
+                resolved = self.context.references.resolve_type(variable.type_ref, owner, visible, self.context.parents)
 
                 if variable.array_dimension == 1:
                     values[name] = self.struct_builder.initial_value(resolved)
                 else:
                     values[name] = ArrayValue(
-                        [
-                            self.struct_builder.initial_value(resolved)
-                            for _ in range(variable.array_dimension)
-                        ]
+                        [self.struct_builder.initial_value(resolved) for _ in range(variable.array_dimension)]
                     )
 
             values = merge_values(values, declaration.defaults)
@@ -546,10 +505,7 @@ class ObjectBuilder(BuildComponent):
                 properties[variable.name] = self.struct_builder.initial_value(resolved)
             else:
                 properties[variable.name] = ArrayValue(
-                    [
-                        self.struct_builder.initial_value(resolved)
-                        for _ in range(variable.array_dimension)
-                    ]
+                    [self.struct_builder.initial_value(resolved) for _ in range(variable.array_dimension)]
                 )
 
         return properties
@@ -582,17 +538,13 @@ class ObjectBuilder(BuildComponent):
 
             with (
                 error_context(
-                    source=definition.source,
-                    location=definition.location,
-                    source_locations=definition.source_locations,
+                    source=definition.source, location=definition.location, source_locations=definition.source_locations
                 ),
                 error_context(label=f"Object {definition.reference}"),
                 error_context(field="Archetype"),
             ):
                 annotation, path = parse_reference_text(
-                    definition.archetype,
-                    reference_base=definition.reference,
-                    yaml_root=definition.yaml_root,
+                    definition.archetype, reference_base=definition.reference, yaml_root=definition.yaml_root
                 )
 
                 try:
@@ -615,16 +567,16 @@ class ObjectBuilder(BuildComponent):
                         except CompilationError as error:
                             msg = error.args[0]
                             raise ObjectDefinitionError(
-                                msg,
-                                location=error.location,
-                                context=error.context,
-                                frames=error.frames,
+                                msg, location=error.location, context=error.context, frames=error.frames
                             ) from error
 
-                        if external_class != expected_class:
+                        if not self.context.references.is_subclass(
+                            expected_class, external_class, self.context.parents
+                        ):
                             msg = (
-                                f"External archetype {path!r} must have "
-                                f"the same class as {self.package.format_object(obj)}"
+                                f"External archetype {path} has an incompatible class\n"
+                                f"Object class: {expected_class}; archetype class: {external_class}\n"
+                                "The object class must equal or extend the archetype class"
                             )
                             raise ObjectDefinitionError(msg)
 
@@ -643,9 +595,7 @@ class ObjectBuilder(BuildComponent):
                     )
                     continue
 
-                if not isinstance(target, UObject) or not isinstance(
-                    target.payload, ObjectInstancePayload
-                ):
+                if not isinstance(target, UObject) or not isinstance(target.payload, ObjectInstancePayload):
                     msg = f"Archetype {path!r} must be an object instance"
                     raise ObjectDefinitionError(msg)
 
@@ -653,10 +603,14 @@ class ObjectBuilder(BuildComponent):
                     msg = "Object cannot be its own archetype"
                     raise ObjectDefinitionError(msg)
 
-                if obj.object_class != target.object_class:
+                object_class = cast("ObjectInstancePayload", obj.payload).class_path
+                archetype_class = target.payload.class_path
+
+                if not self.context.references.is_subclass(object_class, archetype_class, self.context.parents):
                     msg = (
-                        f"Archetype {path!r} must have the same class as "
-                        f"{self.package.format_object(obj)}"
+                        f"Archetype {path} has an incompatible class\n"
+                        f"Object class: {object_class}; archetype class: {archetype_class}\n"
+                        "The object class must equal or extend the archetype class"
                     )
                     raise ObjectDefinitionError(msg)
 
@@ -684,9 +638,7 @@ class ObjectBuilder(BuildComponent):
     def validate_archetype_cycles(self) -> None:
         """Reject cycles between explicitly linked object archetypes."""
         objects = {
-            obj.reference(): obj
-            for definition, obj in self.exports.items()
-            if isinstance(definition, ObjectDefinition)
+            obj.reference(): obj for definition, obj in self.exports.items() if isinstance(definition, ObjectDefinition)
         }
         completed: set[ReferencePath] = set()
 
@@ -702,9 +654,7 @@ class ObjectBuilder(BuildComponent):
                     obj = objects[current]
                     source_context = (
                         error_context(
-                            source=obj.source,
-                            location=obj.source_location,
-                            source_locations=obj.source_locations,
+                            source=obj.source, location=obj.source_location, source_locations=obj.source_locations
                         )
                         if obj.source is not None
                         else nullcontext()
@@ -751,9 +701,7 @@ class ObjectBuilder(BuildComponent):
         self._archetype_chains[archetype] = result
         return result
 
-    def archetype_property_value(
-        self, obj: UObject, class_path: ReferencePath, name: FName
-    ) -> Value:
+    def archetype_property_value(self, obj: UObject, class_path: ReferencePath, name: FName) -> Value:
         """Find a property's effective value before this object's overrides."""
         values = {name: self.property_default_value(class_path, name)}
         overrides: list[Value] = []
@@ -791,9 +739,7 @@ class ObjectBuilder(BuildComponent):
                 msg = f"Object has an invalid payload: {reference}"
                 raise ValueError(msg)  # noqa: TRY004
 
-            class_default = self.references.class_object_reference(
-                payload.class_path, default_object=True
-            )
+            class_default = self.references.class_object_reference(payload.class_path, default_object=True)
 
             if current.archetype == class_default:
                 return None
@@ -835,9 +781,7 @@ class ObjectBuilder(BuildComponent):
 
         return frozenset(known)
 
-    def _validate_handler_fields(
-        self, class_path: ReferencePath, handler: type[ClassHandler]
-    ) -> None:
+    def _validate_handler_fields(self, class_path: ReferencePath, handler: type[ClassHandler]) -> None:
         """Validate the handler's extra fields and claimed class properties."""
         references = self.context.references
         parents = self.context.parents
@@ -846,10 +790,7 @@ class ObjectBuilder(BuildComponent):
             try:
                 references.resolve_variable(class_path, name, parents)
             except UnknownPropertyError as error:
-                msg = (
-                    f"{handler.__name__} claims property {name}, "
-                    f"but it does not exist on {class_path}"
-                )
+                msg = f"{handler.__name__} claims property {name}, but it does not exist on {class_path}"
                 raise ValueError(msg) from error
 
         for name in handler.EXTRA_FIELDS:
@@ -858,10 +799,7 @@ class ObjectBuilder(BuildComponent):
             except UnknownPropertyError:
                 continue
 
-            msg = (
-                f"{handler.__name__} declares extra field {name}, "
-                f"but it is already a property of {class_path}"
-            )
+            msg = f"{handler.__name__} declares extra field {name}, but it is already a property of {class_path}"
             raise ValueError(msg)
 
     def prepare_handlers(self) -> None:
@@ -876,9 +814,7 @@ class ObjectBuilder(BuildComponent):
             obj = self.exports[definition]
             with (
                 error_context(
-                    source=definition.source,
-                    location=definition.location,
-                    source_locations=definition.source_locations,
+                    source=definition.source, location=definition.location, source_locations=definition.source_locations
                 ),
                 error_context(label=f"Object {definition.reference}"),
             ):
@@ -895,16 +831,12 @@ class ObjectBuilder(BuildComponent):
 
         return payload
 
-    def _build_handler_property(
-        self, handler: ClassHandler, obj: UObject, name: FName, value: object
-    ) -> None:
+    def _build_handler_property(self, handler: ClassHandler, obj: UObject, name: FName, value: object) -> None:
         """Update handler input or construct an explicit property override."""
         definition = handler.definition
 
         payload = self._handler_payload(obj)
-        member = self.context.references.resolve_variable(
-            payload.class_path, name, self.context.parents
-        )
+        member = self.context.references.resolve_variable(payload.class_path, name, self.context.parents)
         variable = member.declaration
         name = variable.name
         resolved = self.values.resolve_field_type(variable, member.owner_class)
@@ -952,6 +884,7 @@ class ObjectBuilder(BuildComponent):
 
         inherited = self._read_handler_archetype_property(obj, name)
         if isinstance(inherited, ArrayValue) and not inherited.elements:
+            # pyrefly: ignore[implicit-any-empty-container]
             return []
 
         msg = f"Cannot read inherited build input for {name}; supply it explicitly"
@@ -959,9 +892,7 @@ class ObjectBuilder(BuildComponent):
 
     def _read_handler_archetype_property(self, obj: UObject, name: FName) -> Value:
         payload = self._handler_payload(obj)
-        member = self.context.references.resolve_variable(
-            payload.class_path, name, self.context.parents
-        )
+        member = self.context.references.resolve_variable(payload.class_path, name, self.context.parents)
         name = member.declaration.name
 
         external = self.external_archetype(obj)
@@ -1029,10 +960,7 @@ class ObjectBuilder(BuildComponent):
             raise TypeError(msg)
 
         if template_payload.handler is not None:
-            msg = (
-                f"Instancing objects with custom payload handlers "
-                f"is not implemented yet: {value.path}"
-            )
+            msg = f"Instancing objects with custom payload handlers is not implemented yet: {value.path}"
             raise NotImplementedError(msg)
 
         child_path = outer + template.name
@@ -1054,12 +982,7 @@ class ObjectBuilder(BuildComponent):
             flags |= ObjectFlags.ARCHETYPE_OBJECT
 
         child = self.construct_object(
-            template_payload.class_path,
-            template.object_class,
-            template.name,
-            outer,
-            flags,
-            template_path,
+            template_payload.class_path, template.object_class, template.name, outer, flags, template_path
         )
         child.source = obj.source
         child.source_location = obj.source_location
@@ -1108,14 +1031,7 @@ class ObjectBuilder(BuildComponent):
 
         if variable.array_dimension == 1:
             return self._construct_instanced_value(
-                obj,
-                property_name,
-                value,
-                variable.type_ref,
-                owner_class,
-                variable.modifiers,
-                instancing,
-                overrides,
+                obj, property_name, value, variable.type_ref, owner_class, variable.modifiers, instancing, overrides
             )
 
         if not isinstance(value, ArrayValue):
@@ -1126,13 +1042,7 @@ class ObjectBuilder(BuildComponent):
 
         for index, element in enumerate(value.elements):
             replacement = self._construct_instanced_value(
-                obj,
-                property_name,
-                element,
-                variable.type_ref,
-                owner_class,
-                variable.modifiers,
-                instancing,
+                obj, property_name, element, variable.type_ref, owner_class, variable.modifiers, instancing
             )
             if replacement is not None:
                 replacements[index] = replacement
@@ -1155,16 +1065,12 @@ class ObjectBuilder(BuildComponent):
         package_name = owner_class.get_outer().name
         config = next(config for config in self.context.packages if config.name == package_name)
         visible = collect_visible_packages(config, self.context.packages)
-        resolved = self.context.references.resolve_type(
-            type_ref, owner_class, visible, self.context.parents
-        )
+        resolved = self.context.references.resolve_type(type_ref, owner_class, visible, self.context.parents)
 
         match resolved.category:
             case TypeCategory.OBJECT:
                 if isinstance(value, ObjectValue) and self.properties_are_instanced(modifiers):
-                    return self._construct_instanced_reference(
-                        obj, property_name, value, instancing
-                    )
+                    return self._construct_instanced_reference(obj, property_name, value, instancing)
 
             case TypeCategory.ARRAY:
                 if not isinstance(value, ArrayValue):
@@ -1179,13 +1085,7 @@ class ObjectBuilder(BuildComponent):
 
                 for index, element in enumerate(value.elements):
                     replacement = self._construct_instanced_value(
-                        obj,
-                        property_name,
-                        element,
-                        type_ref.arguments[0],
-                        owner_class,
-                        modifiers,
-                        instancing,
+                        obj, property_name, element, type_ref.arguments[0], owner_class, modifiers, instancing
                     )
                     if replacement is not None:
                         array_replacements[index] = replacement
@@ -1206,9 +1106,7 @@ class ObjectBuilder(BuildComponent):
                 struct_replacements: dict[FName, Value] = {}
 
                 for name, field_value in value.values.items():
-                    member = self.context.references.resolve_struct_variable(
-                        path, name, self.context.parents, visible
-                    )
+                    member = self.context.references.resolve_struct_variable(path, name, self.context.parents, visible)
                     replacement = self._construct_instanced_field_value(
                         obj,
                         property_name,
@@ -1242,9 +1140,7 @@ class ObjectBuilder(BuildComponent):
 
         fields: dict[FName, tuple[ReferencePath, VariableDeclaration]] = {}
 
-        for owner, declaration in self.context.references.iter_class_hierarchy(
-            class_path, self.context.parents
-        ):
+        for owner, declaration in self.context.references.iter_class_hierarchy(class_path, self.context.parents):
             for variable in declaration.variables:
                 if VariableModifier.NATIVE in variable.modifiers:
                     continue
@@ -1256,10 +1152,7 @@ class ObjectBuilder(BuildComponent):
         return result
 
     def construct_instanced_properties(
-        self,
-        obj: UObject,
-        supplied_properties: dict[FName, object],
-        instancing: _InstancingState | None = None,
+        self, obj: UObject, supplied_properties: dict[FName, object], instancing: _InstancingState | None = None
     ) -> None:
         """Instance omitted references, including fields of partial struct overrides."""
         payload = obj.payload
@@ -1286,11 +1179,7 @@ class ObjectBuilder(BuildComponent):
                     resolved = self.values.resolve_field_type(variable, owner)
                     self._instancing_field_types[key] = resolved
 
-                if resolved.category not in (
-                    TypeCategory.OBJECT,
-                    TypeCategory.ARRAY,
-                    TypeCategory.STRUCT,
-                ):
+                if resolved.category not in (TypeCategory.OBJECT, TypeCategory.ARRAY, TypeCategory.STRUCT):
                     continue
 
                 if resolved.category is TypeCategory.OBJECT and not self.properties_are_instanced(
@@ -1331,9 +1220,7 @@ class ObjectBuilder(BuildComponent):
         cdo_payload = cdo.payload
         class_payload = export.class_object.payload
 
-        if not isinstance(cdo_payload, ObjectInstancePayload) or not isinstance(
-            class_payload, UClassPayload
-        ):
+        if not isinstance(cdo_payload, ObjectInstancePayload) or not isinstance(class_payload, UClassPayload):
             msg = f"Class and CDO must be linked before building components: {class_path}"
             raise ValueError(msg)  # noqa: TRY004
 
@@ -1345,9 +1232,7 @@ class ObjectBuilder(BuildComponent):
             stock_class_name = FName(str(stock_cdo_name).removeprefix(DEFAULT_OBJECT_PREFIX))
             stock_class = stock_package + stock_class_name
             stock_outer = self.references.class_object_reference(stock_class, default_object=True)
-            archetype = self.references.ensure_import(
-                template_name, stock_outer, *component_class.full_split()
-            )
+            archetype = self.references.ensure_import(template_name, stock_outer, *component_class.full_split())
 
             component = UObject(
                 template_name,
@@ -1355,9 +1240,7 @@ class ObjectBuilder(BuildComponent):
                 cdo.reference(),
                 self.references.class_object_reference(component_class),
                 archetype=archetype,
-                payload=ComponentTemplatePayload(
-                    component_class, self.context, template_name=template_name
-                ),
+                payload=ComponentTemplatePayload(component_class, self.context, template_name=template_name),
                 source=cdo.source,
                 source_location=cdo.source_location,
             )
@@ -1387,9 +1270,7 @@ class ObjectBuilder(BuildComponent):
             inherited = {} if parent is None else trees.get(parent, {})
             tree: dict[tuple[FName, ...], UObject] = {}
             templates = templates_by_class[class_path]
-            self._reserve_default_object_tree(
-                templates, export.default_object.reference(), (), inherited, tree
-            )
+            self._reserve_default_object_tree(templates, export.default_object.reference(), (), inherited, tree)
             trees[class_path] = tree
 
             if not tree:
@@ -1405,14 +1286,10 @@ class ObjectBuilder(BuildComponent):
                     continue
 
                 component_class = templates[key[0]].class_path
-                if not self.context.references.is_subclass(
-                    component_class, CORE_COMPONENT_PATH, self.context.parents
-                ):
+                if not self.context.references.is_subclass(component_class, CORE_COMPONENT_PATH, self.context.parents):
                     continue
 
-                obj.payload = ComponentTemplatePayload(
-                    component_class, self.context, template_name=obj.name
-                )
+                obj.payload = ComponentTemplatePayload(component_class, self.context, template_name=obj.name)
                 class_payload.component_defaults[obj.name] = obj.reference()
                 class_payload.class_flags |= ClassFlags.HAS_COMPONENTS
 
@@ -1433,9 +1310,7 @@ class ObjectBuilder(BuildComponent):
             for key, obj in tree.items():
                 scopes.setdefault(key[:-1], {})[key[-1]] = obj.reference()
 
-            self._build_default_object_tree_properties(
-                class_path, templates, tree, inherited, scopes, remap
-            )
+            self._build_default_object_tree_properties(class_path, templates, tree, inherited, scopes, remap)
 
             payload = export.default_object.payload
             if not isinstance(payload, ObjectInstancePayload):
@@ -1483,9 +1358,7 @@ class ObjectBuilder(BuildComponent):
                 obj.source = original.source
                 obj.source_location = original.source_location
             tree[key] = obj
-            self._reserve_default_object_tree(
-                template.children, obj.reference(), key, inherited, tree
-            )
+            self._reserve_default_object_tree(template.children, obj.reference(), key, inherited, tree)
 
     def _build_default_object_tree_properties(
         self,
@@ -1522,10 +1395,7 @@ class ObjectBuilder(BuildComponent):
                 scope.update(scopes.get(key[:depth], {}))
 
             values = replace(
-                self.values,
-                implicit_fixed_index=True,
-                reference_base=obj.reference(),
-                reference_scope=scope,
+                self.values, implicit_fixed_index=True, reference_base=obj.reference(), reference_scope=scope
             )
 
             for owner, declaration in template.layers:
@@ -1533,17 +1403,11 @@ class ObjectBuilder(BuildComponent):
                     continue
 
                 with (
-                    error_context(
-                        source=self.context.loader.source_path(owner), location=declaration.location
-                    ),
+                    error_context(source=self.context.loader.source_path(owner), location=declaration.location),
                     error_context(label=f"Default object {obj.reference()}"),
                 ):
-                    defaults = merge_values(
-                        self.class_default_values(template.class_path), properties
-                    )
-                    overrides = values.build_class_values(
-                        template.class_path, declaration.properties, defaults
-                    )
+                    defaults = merge_values(self.class_default_values(template.class_path), properties)
+                    overrides = values.build_class_values(template.class_path, declaration.properties, defaults)
                     properties = merge_values(properties, overrides)
 
             payload.properties = properties
@@ -1553,17 +1417,13 @@ class ObjectBuilder(BuildComponent):
     ) -> tuple[ReferencePath, ClassDeclaration]:
         with (
             error_context(
-                source=definition.source,
-                location=definition.location,
-                source_locations=definition.source_locations,
+                source=definition.source, location=definition.location, source_locations=definition.source_locations
             ),
             error_context(label=f"Object {definition.reference}"),
             error_context(field="Class"),
         ):
             try:
-                return self.context.references.resolve_class(
-                    definition.class_name, self.config.name, visible_packages
-                )
+                return self.context.references.resolve_class(definition.class_name, self.config.name, visible_packages)
             except CompilationError as error:
                 msg = error.args[0]
                 raise ObjectDefinitionError(

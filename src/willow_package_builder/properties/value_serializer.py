@@ -29,10 +29,7 @@ from .values import (
 
 if TYPE_CHECKING:
     from willow_package_builder.builder.build_context import BuildContext
-    from willow_package_builder.compiler.syntax.declarations import (
-        StructDeclaration,
-        VariableDeclaration,
-    )
+    from willow_package_builder.compiler.syntax.declarations import StructDeclaration, VariableDeclaration
     from willow_package_builder.upackage import Package
 
 from willow_package_builder.upackage import (
@@ -102,11 +99,7 @@ class ValueSerializer:
         self.validate_reference_annotation(value, expected, self.object_class_path(target))
 
     def serialize_binary_field(
-        self,
-        name: FName,
-        value: Value,
-        definition: VariableDeclaration,
-        resolved_type: ResolvedType,
+        self, name: FName, value: Value, definition: VariableDeclaration, resolved_type: ResolvedType
     ) -> bytes:
         if definition.array_dimension == 1:
             return self.serialize_value(value, resolved_type)
@@ -116,11 +109,7 @@ class ValueSerializer:
             raise TypeError(msg)
 
         if len(value.elements) != definition.array_dimension:
-            msg = (
-                f"Fixed-array field {name} requires "
-                f"{definition.array_dimension} elements, "
-                f"got {len(value.elements)}"
-            )
+            msg = f"Fixed-array field {name} requires {definition.array_dimension} elements, got {len(value.elements)}"
             raise ValueError(msg)
 
         data: list[bytes] = []
@@ -129,16 +118,12 @@ class ValueSerializer:
                 data.append(self.serialize_value(element, resolved_type))
         return b"".join(data)
 
-    def resolve_field_type(
-        self, definition: VariableDeclaration, owner_class: ReferencePath
-    ) -> ResolvedType:
+    def resolve_field_type(self, definition: VariableDeclaration, owner_class: ReferencePath) -> ResolvedType:
         package_name = owner_class.get_outer().name
         config = next(config for config in self.context.packages if config.name == package_name)
         visible = collect_visible_packages(config, self.context.packages)
 
-        return self.context.references.resolve_type(
-            definition.type_ref, owner_class, visible, self.context.parents
-        )
+        return self.context.references.resolve_type(definition.type_ref, owner_class, visible, self.context.parents)
 
     def serialize_property(
         self,
@@ -171,9 +156,7 @@ class ValueSerializer:
                     raise ValueError(msg)
 
                 owner_class, lookup_name = value.struct_path.split(require_outer=True)
-                member = self.context.references.resolve_struct(
-                    owner_class, lookup_name, self.context.parents
-                )
+                member = self.context.references.resolve_struct(owner_class, lookup_name, self.context.parents)
                 struct_name = member.declaration.name
                 metadata = struct_name.serialize(self.package)
                 data = self.serialize_value(value, resolved_type)
@@ -190,11 +173,7 @@ class ValueSerializer:
         )
 
     def serialize_field(
-        self,
-        name: FName,
-        value: Value,
-        definition: VariableDeclaration,
-        resolved_type: ResolvedType,
+        self, name: FName, value: Value, definition: VariableDeclaration, resolved_type: ResolvedType
     ) -> bytes:
         """Serialize a property using its declared array dimension and type."""
         if definition.array_dimension == 1:
@@ -206,9 +185,7 @@ class ValueSerializer:
 
         if len(value.elements) != definition.array_dimension:
             msg = (
-                f"Fixed-array property {name} requires "
-                f"{definition.array_dimension} elements, "
-                f"got {len(value.elements)}"
+                f"Fixed-array property {name} requires {definition.array_dimension} elements, got {len(value.elements)}"
             )
             raise ValueError(msg)
 
@@ -245,9 +222,7 @@ class ValueSerializer:
 
                 owner_class = hierarchy[0][0]
                 resolved = self.resolve_field_type(definition, owner_class)
-                data.append(
-                    self.serialize_binary_field(name, value.values[name], definition, resolved)
-                )
+                data.append(self.serialize_binary_field(name, value.values[name], definition, resolved))
 
         return b"".join(data)
 
@@ -258,9 +233,7 @@ class ValueSerializer:
             msg = "Struct value has no declaration path"
             raise ValueError(msg)
 
-        hierarchy = self.context.references.struct_hierarchy(
-            path, self.context.parents, self.context.packages
-        )
+        hierarchy = self.context.references.struct_hierarchy(path, self.context.parents, self.context.packages)
 
         binary = False
 
@@ -301,14 +274,10 @@ class ValueSerializer:
                 reference = ReferencePath(class_name)
                 return reference.serialize(self.package)
 
-            config = next(
-                config for config in self.context.packages if config.name == package_path.name
-            )
+            config = next(config for config in self.context.packages if config.name == package_path.name)
             package_path = ReferencePath(config.name)
 
-        outer = self.package.ensure_import(
-            package_path.name, ReferencePath(), *CORE_PACKAGE_CLASS_PATH.full_split()
-        )
+        outer = self.package.ensure_import(package_path.name, ReferencePath(), *CORE_PACKAGE_CLASS_PATH.full_split())
         reference = self.package.ensure_import(class_name, outer, class_package, object_class)
 
         return reference.serialize(self.package)
@@ -320,9 +289,7 @@ class ValueSerializer:
 
         return self.resolve_object_reference(value, resolved_type).serialize(self.package)
 
-    def resolve_object_reference(
-        self, value: ObjectValue, resolved_type: ResolvedType
-    ) -> ReferencePath:
+    def resolve_object_reference(self, value: ObjectValue, resolved_type: ResolvedType) -> ReferencePath:
         """Find a registered object or create its external import."""
         if value.reference is not None:
             target = self.package.lookup_object_by_path(value.reference)
@@ -408,39 +375,28 @@ class ValueSerializer:
 
         for name, value in values.items():
             with error_context(field=str(name)):
-                member = self.context.references.resolve_variable(
-                    class_path, name, self.context.parents
-                )
-                resolved = self.resolve_field_type(member.declaration, member.owner_class)
+                metadata = self.context.field_metadata.resolve_class_field(class_path, name)
+                definition = metadata.definition
+                resolved = metadata.resolved_type
 
-                if VariableModifier.ATTRIBUTE in member.declaration.modifiers:
+                if VariableModifier.ATTRIBUTE in definition.modifiers:
                     tag = ATTRIBUTE_PROPERTY_TAGS[resolved.category]
-                    base_name = FName(f"{member.declaration.name}{ATTRIBUTE_BASE_VALUE_SUFFIX}")
+                    base_name = FName(f"{definition.name}{ATTRIBUTE_BASE_VALUE_SUFFIX}")
                     data.append(self.serialize_property(name, value, resolved, property_tag=tag))
-                    data.append(
-                        self.serialize_property(base_name, value, resolved, property_tag=tag)
-                    )
+                    data.append(self.serialize_property(base_name, value, resolved, property_tag=tag))
                 else:
-                    data.append(self.serialize_field(name, value, member.declaration, resolved))
+                    data.append(self.serialize_field(name, value, definition, resolved))
 
         return b"".join(data) + NONE_NAME.serialize(self.package)
 
-    def serialize_struct_fields(
-        self, struct_path: ReferencePath, values: dict[FName, Value]
-    ) -> bytes:
-        owner = struct_path.get_outer()
-        package_name = owner.get_outer().name
-        config = next(config for config in self.context.packages if config.name == package_name)
-        visible = collect_visible_packages(config, self.context.packages)
+    def serialize_struct_fields(self, struct_path: ReferencePath, values: dict[FName, Value]) -> bytes:
+        """Serialize tagged struct fields and their terminator."""
         data: list[bytes] = []
 
         for name, value in values.items():
             with error_context(field=str(name)):
-                member = self.context.references.resolve_struct_variable(
-                    struct_path, name, self.context.parents, visible
-                )
-                resolved = self.resolve_field_type(member.declaration, member.owner_class)
-                data.append(self.serialize_field(name, value, member.declaration, resolved))
+                metadata = self.context.field_metadata.resolve_struct_field(struct_path, name)
+                data.append(self.serialize_field(name, value, metadata.definition, metadata.resolved_type))
 
         return b"".join(data) + NONE_NAME.serialize(self.package)
 
@@ -449,15 +405,10 @@ class ValueSerializer:
     ) -> None:
         annotation = value.class_name
 
-        if not self.context.references.is_subclass(
-            annotation, expected_class, self.context.parents
-        ):
+        if not self.context.references.is_subclass(annotation, expected_class, self.context.parents):
             msg = f"Reference annotation {annotation} does not extend {expected_class}"
             raise ValueBuildError(msg)
 
         if not self.context.references.is_subclass(actual_class, annotation, self.context.parents):
-            msg = (
-                f"Reference {value.path} has class {actual_class}, "
-                f"which does not extend annotation {annotation}"
-            )
+            msg = f"Reference {value.path} has class {actual_class}, which does not extend annotation {annotation}"
             raise ValueBuildError(msg)

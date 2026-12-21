@@ -69,9 +69,7 @@ class DefaultsParser(TokenParser):
     package_name: FName
     default_objects: list[DefaultObjectDeclaration]
 
-    def __init__(
-        self, tokens: list[Token], references: ReferenceDatabase, package_name: FName
-    ) -> None:
+    def __init__(self, tokens: list[Token], references: ReferenceDatabase, package_name: FName) -> None:
         super().__init__(tokens)
         self.references = references
         self.package_name = package_name
@@ -94,6 +92,7 @@ class DefaultsParser(TokenParser):
                 return previous.copy()
 
             case list(), ():
+                # pyrefly: ignore[implicit-any-empty-container]
                 return []
 
             case _:
@@ -118,7 +117,7 @@ class DefaultsParser(TokenParser):
 
     def parse_operation(self) -> DefaultOperation:
         token = self.expect_identifier()
-        location = SourceLocation(token.line, token.column)
+        location = token.location
 
         if self.match(Punctuation.DOT):
             return DefaultOperation(token.fname, self._parse_array_method(location))
@@ -136,10 +135,7 @@ class DefaultsParser(TokenParser):
 
         if index is not None:
             value = ArrayDefaultOperation(
-                ArrayDefaultOperationCategory.SET_INDEX,
-                values=(value,),
-                index=index,
-                location=location,
+                ArrayDefaultOperationCategory.SET_INDEX, values=(value,), index=index, location=location
             )
 
         return DefaultOperation(token.fname, value)
@@ -191,7 +187,7 @@ class DefaultsParser(TokenParser):
 
     def parse_value(self) -> object:
         token = self.peek()
-        location = SourceLocation(token.line, token.column)
+        location = token.location
 
         if self.match(Operator.SUBTRACT):
             number = self.peek()
@@ -261,7 +257,7 @@ class DefaultsParser(TokenParser):
     def _parse_object_name(self) -> FName:
         """Read an unqualified subobject name, allowing quoted spelling."""
         token = self.peek()
-        location = SourceLocation(token.line, token.column)
+        location = token.location
 
         match token.category:
             case TokenCategory.IDENTIFIER:
@@ -287,7 +283,7 @@ class DefaultsParser(TokenParser):
         """Parse a new or inherited subobject and its nested declarations."""
         opening = self.expect(ScriptKeywords.BEGIN)
         self.expect(ScriptKeywords.OBJECT)
-        location = SourceLocation(opening.line, opening.column)
+        location = opening.location
         name: FName | None = None
         class_name: ReferencePath | None = None
 
@@ -297,14 +293,14 @@ class DefaultsParser(TokenParser):
             if token == DefaultObjectAttribute.CLASS:
                 if class_name is not None:
                     msg = "Duplicate Class attribute in default object declaration"
-                    raise CompilationError(msg, SourceLocation(token.line, token.column))
+                    raise CompilationError(msg, token.location)
                 self.advance()
                 self.expect(Operator.EQUAL)
                 class_name = self.parse_qualified_name()
             elif token == DefaultObjectAttribute.NAME:
                 if name is not None:
                     msg = "Duplicate Name attribute in default object declaration"
-                    raise CompilationError(msg, SourceLocation(token.line, token.column))
+                    raise CompilationError(msg, token.location)
                 self.advance()
                 self.expect(Operator.EQUAL)
                 name = self._parse_object_name()
@@ -370,16 +366,14 @@ class DefaultsParser(TokenParser):
         return values
 
     @classmethod
-    def from_default_tokens(
-        cls, tokens: tuple[Token, ...], references: ReferenceDatabase, package_name: FName
-    ) -> Self:
+    def from_default_tokens(cls, tokens: tuple[Token, ...], references: ReferenceDatabase, package_name: FName) -> Self:
         line = 1
         column = 1
         if tokens:
             last = tokens[-1]
             line = last.line
             column = last.column + len(last)
-        eof = Token(TokenCategory.EOF, "", line, column)
+        eof = Token(TokenCategory.EOF, "", line, column, source=tokens[-1].source if tokens else None)
         return cls([*tokens, eof], references, package_name)
 
     def _parse_parenthesized_value(self) -> object:
@@ -396,11 +390,7 @@ class DefaultsParser(TokenParser):
                 self.peek(2) in (Punctuation.LEFT_PAREN, Punctuation.LEFT_BRACKET)
                 and self.peek(3).category is TokenCategory.INTEGER
                 and self.peek(4)
-                == (
-                    Punctuation.RIGHT_PAREN
-                    if self.peek(2) == Punctuation.LEFT_PAREN
-                    else Punctuation.RIGHT_BRACKET
-                )
+                == (Punctuation.RIGHT_PAREN if self.peek(2) == Punctuation.LEFT_PAREN else Punctuation.RIGHT_BRACKET)
                 and self.peek(5) == Operator.EQUAL
             ):
                 return self._parse_struct_value()
@@ -429,7 +419,7 @@ class DefaultsParser(TokenParser):
                 index += 1
                 continue
 
-            location = SourceLocation(token.line, token.column + index + 1)
+            location = SourceLocation(token.line, token.column + index + 1, source=token.source)
             index += 1
 
             if index == len(value):
@@ -452,10 +442,7 @@ class DefaultsParser(TokenParser):
                     digits = value[index : index + 2]
 
                     if len(digits) != BYTE_LENGTH or any(c not in string.hexdigits for c in digits):
-                        msg = (
-                            f"Default string escape decoding for {escaped!r} "
-                            f"is not implemented at {location}"
-                        )
+                        msg = f"Default string escape decoding for {escaped!r} is not implemented at {location}"
                         raise NotImplementedError(msg)
 
                     result.append(chr(int(digits, 16)))

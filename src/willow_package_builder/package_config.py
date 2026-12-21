@@ -1,5 +1,5 @@
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
@@ -13,6 +13,29 @@ CLASSES_DIRECTORY_NAME = "Classes"
 OBJECTS_DIRECTORY_NAME = "Objects"
 
 
+def _read_package_names(data: dict[str, Any], key: str) -> frozenset[FName]:
+    """Read a list of outermost Unreal package names from configuration."""
+    values = data.get(key, [])
+    if not isinstance(values, list):
+        msg = "Expected a list of package names"
+        raise ConfigError(msg)
+
+    names: set[FName] = set()
+    for index, value in enumerate(values):
+        with error_context(index=index):
+            if not isinstance(value, str) or not value.strip():
+                msg = "Package name must be a nonempty string"
+                raise ConfigError(msg)
+
+            if value != value.strip() or any(character in value for character in "./\\"):
+                msg = "Expected an outermost package name, not a path"
+                raise ConfigError(msg)
+
+            names.add(FName(value))
+
+    return frozenset(names)
+
+
 @dataclass(frozen=True)
 class PackageConfig:
     """Package configuration data."""
@@ -21,6 +44,9 @@ class PackageConfig:
     name: FName
     references: tuple[Path, ...]
     required: tuple[Path, ...]
+    external_packages: frozenset[FName] = field(default=frozenset(), kw_only=True)
+    asset_packages: frozenset[FName] = field(default=frozenset(), kw_only=True)
+    asset_library: str | None = field(default=None, kw_only=True)
 
     @staticmethod
     def _resolve_paths(
@@ -28,9 +54,7 @@ class PackageConfig:
     ) -> tuple[Path, ...]:
         values = data.get(key, [])
 
-        if not isinstance(values, list) or not all(
-            isinstance(value, str) and value for value in values
-        ):
+        if not isinstance(values, list) or not all(isinstance(value, str) and value for value in values):
             msg = "Expected a list of nonempty paths or package names"
             raise ConfigError(msg)
 
@@ -39,12 +63,7 @@ class PackageConfig:
 
         for index, value in enumerate(values):
             with error_context(index=index):
-                explicit_path = (
-                    Path(value).is_absolute()
-                    or "/" in value
-                    or "\\" in value
-                    or value in (".", "..")
-                )
+                explicit_path = Path(value).is_absolute() or "/" in value or "\\" in value or value in (".", "..")
 
                 if key != "references" or explicit_path:
                     resolved.append((directory / value).resolve())
@@ -59,9 +78,7 @@ class PackageConfig:
                 }
 
                 if not matches:
-                    msg = (
-                        f"Reference package {value!r} was not found in reference search directories"
-                    )
+                    msg = f"Reference package {value!r} was not found in reference search directories"
                     raise ConfigError(msg)
 
                 if len(matches) > 1:
@@ -78,10 +95,7 @@ class PackageConfig:
         """Load the configuration for a package directory."""
         directory = directory.resolve()
         config_path = directory / PACKAGE_CONFIG_FILENAME
-        source_directories = (
-            directory / CLASSES_DIRECTORY_NAME,
-            directory / OBJECTS_DIRECTORY_NAME,
-        )
+        source_directories = (directory / CLASSES_DIRECTORY_NAME, directory / OBJECTS_DIRECTORY_NAME)
 
         for source_directory in source_directories:
             if source_directory.exists() and not source_directory.is_dir():
@@ -108,9 +122,7 @@ class PackageConfig:
             name = data.get("name")
 
             with error_context(field="references"):
-                references = cls._resolve_paths(
-                    directory, data, "references", reference_paths=reference_paths
-                )
+                references = cls._resolve_paths(directory, data, "references", reference_paths=reference_paths)
 
             with error_context(field="required"):
                 required = cls._resolve_paths(directory, data, "required")
@@ -120,7 +132,32 @@ class PackageConfig:
                     msg = "Package name must be a nonempty string"
                     raise ConfigError(msg)
 
-        return cls(directory=directory, name=FName(name), references=references, required=required)
+            with error_context(field="external_packages"):
+                external_packages = _read_package_names(data, "external_packages")
+
+            with error_context(field="asset_packages"):
+                asset_packages = _read_package_names(data, "asset_packages")
+
+            with error_context(field="asset_library"):
+                asset_library = data.get("asset_library")
+
+                if asset_library is not None and (not isinstance(asset_library, str) or not asset_library.strip()):
+                    msg = "Asset library must be a nonempty string"
+                    raise ConfigError(msg)
+
+                if asset_packages and asset_library is None:
+                    msg = "Asset library is required when asset_packages is nonempty"
+                    raise ConfigError(msg)
+
+        return cls(
+            directory=directory,
+            name=FName(name),
+            references=references,
+            required=required,
+            asset_packages=asset_packages,
+            external_packages=external_packages,
+            asset_library=asset_library,
+        )
 
     def source_files(self) -> tuple[Path, ...]:
         """Get all UnrealScript source files, if Classes is present."""
@@ -136,8 +173,9 @@ class PackageConfig:
 
 
 def load_package_graph(
-    directory: Path, reference_paths: tuple[Path, ...] = ()
+    directories: tuple[Path, ...], reference_paths: tuple[Path, ...] = ()
 ) -> tuple[PackageConfig, ...]:
+    """Load the combined dependency graph for the requested package directories."""
     reference_paths = tuple(path.resolve() for path in reference_paths)
     for path in reference_paths:
         if not path.is_dir():
@@ -184,7 +222,8 @@ def load_package_graph(
         completed.add(package_directory)
         ordered.append(config)
 
-    visit(directory)
+    for directory in directories:
+        visit(directory)
     return tuple(ordered)
 
 
@@ -207,16 +246,12 @@ def collect_build_packages(target: Path, packages: tuple[PackageConfig, ...]) ->
     return build_packages
 
 
-def collect_visible_packages(
-    config: PackageConfig, packages: tuple[PackageConfig, ...]
-) -> set[FName]:
+def collect_visible_packages(config: PackageConfig, packages: tuple[PackageConfig, ...]) -> set[FName]:
     return set(_collect_visible_packages(config, packages))
 
 
 @lru_cache(maxsize=256)
-def _collect_visible_packages(
-    config: PackageConfig, packages: tuple[PackageConfig, ...]
-) -> frozenset[FName]:
+def _collect_visible_packages(config: PackageConfig, packages: tuple[PackageConfig, ...]) -> frozenset[FName]:
     configs = {package.directory: package for package in packages}
 
     visited: set[Path] = {config.directory}

@@ -10,13 +10,12 @@ if TYPE_CHECKING:
 class ClassLoading(Protocol):
     """Class-loading operations required by the build pipeline."""
 
+    include_dependencies: dict[Path, dict[Path, str]]
+
     def class_names(self, package_name: FName) -> tuple[ReferencePath, ...]: ...
 
     def load_classes(
-        self,
-        class_names: Iterable[ReferencePath],
-        current_package: FName,
-        visible_packages: set[FName],
+        self, class_names: Iterable[ReferencePath], current_package: FName, visible_packages: set[FName]
     ) -> None: ...
 
     def load_property_dependencies(

@@ -1,9 +1,10 @@
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from willow_package_builder.builder.build_component import BuildComponent
-from willow_package_builder.compiler.semantics.types import ResolvedType, TypeCategory
-from willow_package_builder.compiler.syntax.declarations import StructDeclaration, TypeReference
+from willow_package_builder.compiler.semantics.types import TypeCategory
+from willow_package_builder.compiler.syntax.declarations import TypeReference
 from willow_package_builder.compiler.syntax.modifiers import StructModifier
 from willow_package_builder.logging import CompilationError, error_context
 from willow_package_builder.package_config import collect_visible_packages
@@ -11,20 +12,18 @@ from willow_package_builder.payloads.class_payload import UClassPayload
 from willow_package_builder.payloads.struct_payload import StructFlags, UScriptStructPayload
 from willow_package_builder.properties.construction import initial_scalar_value
 from willow_package_builder.properties.merge import merge_values
-from willow_package_builder.properties.values import ArrayValue, StructValue, Value
-from willow_package_builder.upackage import (
-    CORE_SCRIPT_STRUCT_PATH,
-    FName,
-    ObjectFlags,
-    ReferencePath,
-    UObject,
-)
+from willow_package_builder.properties.values import ArrayValue, StructValue
+from willow_package_builder.upackage import CORE_SCRIPT_STRUCT_PATH, ObjectFlags, UObject
 
 from .exports import StructExport
 
 if TYPE_CHECKING:
     from willow_package_builder.builder.classes.enum_builder import EnumBuilder
     from willow_package_builder.builder.references import PackageReferences
+    from willow_package_builder.compiler.semantics.types import ResolvedType
+    from willow_package_builder.compiler.syntax.declarations import StructDeclaration
+    from willow_package_builder.properties.values import Value
+    from willow_package_builder.upackage import FName, ReferencePath
 
     from .property_builder import PropertyBuilder
 
@@ -48,6 +47,11 @@ class StructBuilder(BuildComponent):
     enums: EnumBuilder
 
     _constructing_structs: set[ReferencePath] = field(default_factory=set, init=False, repr=False)
+    _struct_templates: dict[ReferencePath, StructValue] = field(default_factory=dict, init=False, repr=False)
+
+    def clear_struct_cache(self) -> None:
+        """Discard baseline structs after their default inputs change."""
+        self._struct_templates.clear()
 
     def reserve_structs(self) -> None:
         struct_class = self.references.class_object_reference(CORE_SCRIPT_STRUCT_PATH)
@@ -65,10 +69,7 @@ class StructBuilder(BuildComponent):
 
         for class_path, exports in self.classes.items():
             for declaration in exports.declaration.structs:
-                with error_context(
-                    source=self.context.loader.source_path(class_path),
-                    location=declaration.location,
-                ):
+                with error_context(source=self.context.loader.source_path(class_path), location=declaration.location):
                     path = class_path + declaration.name
 
                     if path in self.structs:
@@ -112,8 +113,7 @@ class StructBuilder(BuildComponent):
 
         for path, exports in self.structs.items():
             with error_context(
-                source=self.context.loader.source_path(exports.owner_class),
-                location=exports.declaration.location,
+                source=self.context.loader.source_path(exports.owner_class), location=exports.declaration.location
             ):
                 parent_name = exports.declaration.parent
 
@@ -199,8 +199,7 @@ class StructBuilder(BuildComponent):
 
             for variable in reversed(exports.declaration.variables):
                 with error_context(
-                    source=self.context.loader.source_path(exports.owner_class),
-                    location=variable.location,
+                    source=self.context.loader.source_path(exports.owner_class), location=variable.location
                 ):
                     obj = self.properties.create_field(
                         exports.struct_object, variable, exports.owner_class, payload.children
@@ -226,19 +225,13 @@ class StructBuilder(BuildComponent):
             source = self.context.loader.source_path(member.owner_class)
 
             owner_package = member.owner_class.get_outer().name
-            config = next(
-                config for config in self.context.packages if config.name == owner_package
-            )
+            config = next(config for config in self.context.packages if config.name == owner_package)
             visible = collect_visible_packages(config, self.context.packages)
 
-            type_refs = [
-                (variable.type_ref, variable.location) for variable in member.declaration.variables
-            ]
+            type_refs = [(variable.type_ref, variable.location) for variable in member.declaration.variables]
 
             if member.declaration.parent is not None:
-                type_refs.insert(
-                    0, (TypeReference(member.declaration.parent), member.declaration.location)
-                )
+                type_refs.insert(0, (TypeReference(member.declaration.parent), member.declaration.location))
 
             active.append(path)
             try:
@@ -261,8 +254,7 @@ class StructBuilder(BuildComponent):
 
         for path, exports in self.structs.items():
             with error_context(
-                source=self.context.loader.source_path(exports.owner_class),
-                location=exports.declaration.location,
+                source=self.context.loader.source_path(exports.owner_class), location=exports.declaration.location
             ):
                 visit(path)
 
@@ -284,12 +276,30 @@ class StructBuilder(BuildComponent):
                 return initial_scalar_value(resolved_type)
 
     def make_struct(
-        self,
-        struct_path: ReferencePath,
-        values: dict[FName, Value] | None = None,
-        existing: StructValue | None = None,
+        self, struct_path: ReferencePath, values: dict[FName, Value] | None = None, existing: StructValue | None = None
     ) -> StructValue:
-        """Construct a struct from its defaults and typed overrides."""
+        """Construct an independent struct from defaults and typed overrides."""
+        template = self._get_struct_template(struct_path)
+
+        if existing is None and values is None:
+            return deepcopy(template)
+
+        result = template.values
+
+        if existing is not None:
+            result = merge_values(result, existing.values)
+
+        if values is not None:
+            result = merge_values(result, values)
+
+        return StructValue(result, struct_path=struct_path)
+
+    def _get_struct_template(self, struct_path: ReferencePath) -> StructValue:
+        """Retrieve or construct a baseline kept private to this builder."""
+        cached = self._struct_templates.get(struct_path)
+        if cached is not None:
+            return cached
+
         if struct_path in self._constructing_structs:
             msg = f"Recursive struct construction at {struct_path}"
             raise CompilationError(msg)
@@ -297,47 +307,37 @@ class StructBuilder(BuildComponent):
         self._constructing_structs.add(struct_path)
 
         try:
-            result: dict[FName, Value] = {}
-
-            for owner, declaration in self.struct_hierarchy(struct_path):
-                package_name = owner.get_outer().name
-                config = next(
-                    config for config in self.context.packages if config.name == package_name
-                )
-                visible = collect_visible_packages(config, self.context.packages)
-
-                for variable in declaration.variables:
-                    name = variable.name
-
-                    if name in result:
-                        continue
-
-                    resolved = self.context.references.resolve_type(
-                        variable.type_ref, owner, visible, self.context.parents
-                    )
-
-                    if variable.array_dimension == 1:
-                        result[name] = self.initial_value(resolved)
-                    else:
-                        result[name] = ArrayValue(
-                            [self.initial_value(resolved) for _ in range(variable.array_dimension)]
-                        )
-
-                result = merge_values(result, declaration.defaults)
-
-            if existing is not None:
-                result = merge_values(result, existing.values)
-
-            if values is not None:
-                result = merge_values(result, values)
-
-            return StructValue(result, struct_path=struct_path)
+            template = self._build_struct_template(struct_path)
+            self._struct_templates[struct_path] = template
+            return template
         finally:
             self._constructing_structs.remove(struct_path)
 
-    def struct_hierarchy(
-        self, struct_path: ReferencePath
-    ) -> list[tuple[ReferencePath, StructDeclaration]]:
-        return self.context.references.struct_hierarchy(
-            struct_path, self.context.parents, self.context.packages
-        )
+    def _build_struct_template(self, struct_path: ReferencePath) -> StructValue:
+        """Combine initial field values and defaults through struct inheritance."""
+        result: dict[FName, Value] = {}
+
+        for owner, declaration in self.struct_hierarchy(struct_path):
+            package_name = owner.get_outer().name
+            config = next(config for config in self.context.packages if config.name == package_name)
+            visible = collect_visible_packages(config, self.context.packages)
+
+            for variable in declaration.variables:
+                name = variable.name
+
+                if name in result:
+                    continue
+
+                resolved = self.context.references.resolve_type(variable.type_ref, owner, visible, self.context.parents)
+
+                if variable.array_dimension == 1:
+                    result[name] = self.initial_value(resolved)
+                else:
+                    result[name] = ArrayValue([self.initial_value(resolved) for _ in range(variable.array_dimension)])
+
+            result = merge_values(result, declaration.defaults)
+
+        return StructValue(result, struct_path=struct_path)
+
+    def struct_hierarchy(self, struct_path: ReferencePath) -> list[tuple[ReferencePath, StructDeclaration]]:
+        return self.context.references.struct_hierarchy(struct_path, self.context.parents, self.context.packages)

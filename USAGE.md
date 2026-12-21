@@ -26,11 +26,14 @@ references = ["../References/Core", "../References/Engine"]
 required = ["../SharedPackage"]
 ```
 
-| Setting | Purpose |
-| --- | --- |
-| `name` | Package name used for compiled classes and output filenames. |
-| `references` | Source package directories read for class/type information, without building those packages. Defaults to an empty list. |
-| `required` | Source package directories that must also be built. Defaults to an empty list. |
+| Setting             | Purpose                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`              | Package name used for compiled classes and output filenames.                                                                               |
+| `references`        | Source package directories read for class/type information, without building those packages. Defaults to an empty list.                    |
+| `required`          | Source package directories that must also be built. Defaults to an empty list.                                                             |
+| `external_packages` | Logical root package names originating elsewhere. Defaults to an empty list. Dependency packages are automatically external.               |
+| `asset_packages`    | Owned logical roots selected for the custom asset library. Defaults to an empty list.                                                      |
+| `asset_library`     | Optional asset-library name for assigning owned asset packages to a custom SKU through Coop Lib. Required when asset_packages is nonempty. |
 
 Both dependency lists contain **directories containing their own `package.toml`**, not `.upk` files. Paths may be absolute or relative to the directory containing this configuration.
 
@@ -39,6 +42,24 @@ Dependencies can declare their own dependencies. WPB resolves the graph, makes t
 For example, if Engine already references Core, your package can reference Engine alone. Add `required` for another custom package when WPB should build it as part of the same command.
 
 For a portable mod repository, keep dependency source directories in the repository, or document how users should obtain them and where to place them. Machine-specific absolute paths will need adjusting on other computers.
+
+### Package ownership and networking
+
+Exported roots are owned by the current UPK unless explicitly external or
+known to originate in a dependency. Owned roots receive baked GUIDs and
+network indices. Contributions under external roots receive runtime indices
+through Coop Lib.
+
+Select custom asset-library membership separately:
+
+```toml
+external_packages = ["GD_Weap_Pistol"]
+asset_packages = ["MyObjects"]
+asset_library = "MyMod"
+```
+
+`asset_packages` defaults to empty. When nonempty, `asset_library` is required.
+Each selected root must be exported and owned by this UPK.
 
 ## Set up reference packages
 
@@ -184,18 +205,18 @@ The engine may display an object/subobject boundary with `:`, for example `MyObj
 
 All non-metadata YAML fields are properties of the selected class. Their declared types determine how values are interpreted.
 
-| Property type | YAML example |
-| --- | --- |
-| Integer or byte | `Count: 15` |
-| Float | `Scale: 0.25` |
-| Boolean | `Enabled: true` |
-| String | `Message: "Hello"` |
-| Name | `Socket: "MuzzleFlash"` |
-| Enum | `PartType: WP_Grip` |
-| Object reference | `Target: MyObjects.Example` |
-| Class reference | `TargetClass: MyPackage.MyClass` |
-| Null object/class reference | `Target: null` |
-| Empty dynamic array | `Targets: []` |
+| Property type               | YAML example                     |
+| --------------------------- | -------------------------------- |
+| Integer or byte             | `Count: 15`                      |
+| Float                       | `Scale: 0.25`                    |
+| Boolean                     | `Enabled: true`                  |
+| String                      | `Message: "Hello"`               |
+| Name                        | `Socket: "MuzzleFlash"`          |
+| Enum                        | `PartType: WP_Grip`              |
+| Object reference            | `Target: MyObjects.Example`      |
+| Class reference             | `TargetClass: MyPackage.MyClass` |
+| Null object/class reference | `Target: null`                   |
+| Empty dynamic array         | `Targets: []`                    |
 
 These property names are illustrative; a property must exist on your selected class. Quote strings that YAML might otherwise interpret as numbers, booleans, or nulls.
 
@@ -272,7 +293,7 @@ Archetype: MyObjects.Example
 Value: 30
 ```
 
-The archetype must have the same class under the current implementation. Unspecified properties inherit from the archetype; explicitly supplied properties override it. Archetype chains are supported, and cycles are rejected.
+The archetype’s class must be the object’s class or one of its parent classes. Unspecified properties inherit from the archetype; explicitly supplied properties override it. Archetype chains are supported, and cycles are rejected.
 
 Archetypes can refer to objects in the build or external game objects. WPB cannot inspect an external archetype's actual values, so partially supplied binary structs can produce an `external-archetype-defaults` warning. Supply all fields when you need to avoid relying on an unknown external baseline.
 
@@ -288,6 +309,8 @@ Flags:
 
 - `PUBLIC` marks the object as public for external referencing.
 - `KEEP_ALIVE` adds its path to the generated manifest's `keep_alive` list.
+- `NO_KEEP_ALIVE` excludes the object from the manifest's `keep_alive` list, overriding automatic retention and explicit `KEEP_ALIVE`.
+- `ARCHETYPE_OBJECT` sets Unreal's `RF_ArchetypeObject` flag, marking the object as an archetype/template.
 
 ## Object lifetime and the manifest
 
@@ -298,14 +321,26 @@ garbage collection by itself.
 The manifest contains:
 
 - `classes`: compiled classes that the package loader should keep alive.
-- `keep_alive`: objects marked with `KEEP_ALIVE`.
+- `keep_alive`: explicitly retained objects and the generated GUID cache.
+- `needs_netsync`: external exports requiring runtime network registration,
+  including external class defaults, plus inventory assets from owned and external roots.
+- `asset_packages`: owned roots explicitly selected for the custom asset library.
+- `asset_library`: the configured asset-library name, or `null` when omitted.
+
+Inventory assets remain in `needs_netsync` even when their network indices
+are baked into the UPK, so Coop Lib can register them with the asset library.
+The loader must process these fields through Coop Lib; loading the UPK
+alone does not perform runtime registration.
 
 For example:
 
 ```json
 {
   "classes": ["MyPackage.MyClass"],
-  "keep_alive": ["MyObjects.Example"]
+  "keep_alive": ["MyObjects.Example", "MyPackage.__WPB_GuidCache"],
+  "needs_netsync": ["MyObjects.WeaponPart"],
+  "asset_packages": ["MyObjects"],
+  "asset_library": "MyMod"
 }
 ```
 
@@ -342,7 +377,35 @@ Choose an output directory:
 willow-package-builder bl2 "path/to/MyPackage" --output "path/to/output"
 ```
 
-Without `--output`, WPB writes next to the target source directory. It writes each built package as `<name>.upk` with a corresponding `<name>.manifest.json`. Required packages are written to the same output directory.
+Without `--output`, WPB writes beside the first target source directory.
+Each built package produces `<name>.upk` and `<name>.manifest.json`.
+All targets and their required packages use the same output directory.
+
+Build multiple targets in one command:
+
+```bash
+willow-package-builder bl2 packages/Weapons packages/Skills -o output
+```
+
+Shared dependencies are processed once. Selecting targets together does not
+make them dependencies of each other; declare dependencies in `package.toml`.
+
+Arguments can also come from a response file:
+
+```bash
+willow-package-builder bl2 @packages.txt -o output
+```
+
+For example, `packages.txt` contains one argument per line:
+
+```text
+packages/Weapons
+packages/Skills
+```
+
+Paths containing spaces require no quotes inside the file. Paths resolve
+relative to the working directory, not the response file. Response files
+can contain options as well as targets.
 
 To allow unresolved object references under logical packages defined by the
 current UPK, use:
@@ -358,6 +421,50 @@ WPB caches object inventories alongside build fingerprints in
 `.willow-cache`. Required packages remain available for object lookup when
 their builds are skipped as unchanged. These inventories are separate from
 the runtime loader manifests.
+
+### Compression
+
+Package compression is disabled by default. Enable chunk-compressed LZO
+output with `--compress`:
+
+```sh
+willow-package-builder bl2 "path/to/MyPackage" --compress
+```
+
+Compression reduces the UPK's disk size but adds compression work during
+building and decompression work during loading. It is useful for shipping
+builds; uncompressed output remains available for development.
+
+### Incremental builds and caches
+
+WPB skips package reconstruction when its build fingerprint and required
+outputs are unchanged. Source changes, included-file changes, dependency
+changes, and relevant build settings invalidate package fingerprints.
+
+Use `--force` to rebuild packages while retaining reusable caches:
+
+```sh
+willow-package-builder bl2 "path/to/MyPackage" --force
+```
+
+WPB caches class declarations and parsed function bodies under each source
+package's `.willow-cache` directory. Function-body caches preserve parsed
+syntax, not emitted bytecode. Rebuilt packages still run lowering,
+validation, bytecode emission, and serialization.
+
+Included files participate in declaration-cache validation and package
+fingerprints. Function-body reuse also checks the declaration environment,
+source positions, target game, and compiler identity.
+
+Use `--re-cache` to bypass declaration and function-body cache reads.
+It does not independently force unchanged packages to rebuild. Combine
+both flags to reconstruct packages and regenerate those caches:
+
+```sh
+willow-package-builder bl2 "path/to/MyPackage" --force --re-cache
+```
+
+Caches are build artifacts and do not need to be distributed with the mod.
 
 ## Logs and warnings
 

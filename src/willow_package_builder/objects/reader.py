@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, cast, override
 
 import yaml
 from yaml.constructor import ConstructorError
@@ -8,13 +8,7 @@ from willow_package_builder.logging import SourceLocation, error_context
 from willow_package_builder.logging.diagnostics import ObjectDefinitionError
 from willow_package_builder.upackage import FName, ReferencePath
 
-from .definitions import (
-    Definition,
-    FolderDefinition,
-    ObjectDefinition,
-    ObjectDefinitionFlag,
-    ObjectField,
-)
+from .definitions import FolderDefinition, ObjectDefinition, ObjectDefinitionFlag, ObjectField
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Iterator
@@ -22,6 +16,8 @@ if TYPE_CHECKING:
 
     from yaml import SafeLoader as _SafeLoader
     from yaml.nodes import Node
+
+    from .definitions import Definition
 else:
     try:
         from yaml import CSafeLoader as _SafeLoader
@@ -32,6 +28,7 @@ else:
 class ObjectLoader(_SafeLoader):
     """Safe YAML loader that rejects duplicate mapping keys."""
 
+    @override
     def construct_mapping(self, node: MappingNode, deep: bool = False) -> dict[Hashable, object]:
         mapping: dict[Hashable, object] = {}
 
@@ -76,12 +73,8 @@ def _collect_source_locations(node: Node) -> dict[tuple[str | int, ...], SourceL
     locations: dict[tuple[str | int, ...], SourceLocation] = {}
     active: set[int] = set()
 
-    def visit(
-        current: Node, path: tuple[str | int, ...], location: SourceLocation | None = None
-    ) -> None:
-        locations[path] = location or SourceLocation(
-            current.start_mark.line + 1, current.start_mark.column + 1
-        )
+    def visit(current: Node, path: tuple[str | int, ...], location: SourceLocation | None = None) -> None:
+        locations[path] = location or SourceLocation(current.start_mark.line + 1, current.start_mark.column + 1)
 
         if id(current) in active:
             msg = "Recursive YAML aliases are not supported"
@@ -96,9 +89,7 @@ def _collect_source_locations(node: Node) -> dict[tuple[str | int, ...], SourceL
                     if key.tag != "tag:yaml.org,2002:str":
                         continue
 
-                    key_location = SourceLocation(
-                        key.start_mark.line + 1, key.start_mark.column + 1
-                    )
+                    key_location = SourceLocation(key.start_mark.line + 1, key.start_mark.column + 1)
                     visit(value, (*path, key.value.casefold()), key_location)
 
             elif isinstance(current, SequenceNode):
@@ -288,19 +279,10 @@ def read_object_file(source: Path, root: Definition | None) -> list[ObjectDefini
     registered: dict[ReferencePath, ObjectDefinition] = {}
 
     try:
-        for document, (data, location, source_locations) in enumerate(
-            _read_yaml_documents(source), start=1
-        ):
+        for document, (data, location, source_locations) in enumerate(_read_yaml_documents(source), start=1):
             with error_context(source=source, location=location, source_locations=source_locations):
                 definition, local_path = _read_object_document(
-                    definitions,
-                    registered,
-                    source,
-                    root,
-                    document,
-                    data,
-                    location,
-                    source_locations,
+                    definitions, registered, source, root, document, data, location, source_locations
                 )
                 registered[local_path] = definition
                 definitions.append(definition)
@@ -339,9 +321,7 @@ def walk_objects_directory(directory: Path) -> list[Definition]:
 
         if existing is not None:
             location = declaration.location if isinstance(declaration, ObjectDefinition) else None
-            previous_location = (
-                existing.location if isinstance(existing, ObjectDefinition) else None
-            )
+            previous_location = existing.location if isinstance(existing, ObjectDefinition) else None
             previous_source = str(existing.source)
             if previous_location is not None:
                 previous_source = f"{previous_source}:{previous_location}"

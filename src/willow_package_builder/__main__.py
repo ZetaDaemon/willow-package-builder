@@ -13,7 +13,7 @@ class BuildArguments(Protocol):
     """Typed interface for the parsed command-line arguments."""
 
     game: TargetGame
-    target: Path
+    target: list[Path]
     output: Path | None
 
     debug: bool
@@ -22,6 +22,7 @@ class BuildArguments(Protocol):
     force: bool
     re_cache: bool
     allow_unknown_internal_references: bool
+    compress: bool
 
     warnings: WarningAction
     ignore_warning: list[WarningCode]
@@ -32,15 +33,12 @@ class BuildArguments(Protocol):
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        prog="willow-package-builder", description="Build packages for Borderlands."
+        prog="willow-package-builder", description="Build packages for Borderlands.", fromfile_prefix_chars="@"
     )
     parser.add_argument("game", type=TargetGame, choices=list(TargetGame), help="The game target.")
-    parser.add_argument("target", type=Path, help="Package source directory")
+    parser.add_argument("target", type=Path, nargs="+", help="One or more package source directories")
     parser.add_argument(
-        "-o",
-        "--output",
-        type=Path,
-        help="Output directory; defaults to the target's parent directory",
+        "-o", "--output", type=Path, help="Output directory; defaults to the first target's parent directory"
     )
     parser.add_argument("--debug", action="store_true", help="Show Python tracebacks")
     parser.add_argument(
@@ -80,26 +78,16 @@ def main() -> None:
         default=[],
         help="Directory containing reference package folders; may be repeated",
     )
+    parser.add_argument("--force", action="store_true", help="Rebuild packages even when their outputs are up to date")
+    parser.add_argument("--compress", action="store_true", help="Write chunk-compressed LZO packages")
     parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Rebuild packages even when their outputs are up to date",
+        "--re-cache", action="store_true", help="Reparse class sources and regenerate declaration caches"
     )
-    parser.add_argument(
-        "--re-cache",
-        action="store_true",
-        help="Reparse class sources and regenerate declaration caches",
-    )
-    parser.add_argument(
-        "--log-objects", action="store_true", help="Log each top-level object as it is built"
-    )
+    parser.add_argument("--log-objects", action="store_true", help="Log each top-level object as it is built")
     parser.add_argument(
         "--allow-unknown-internal-references",
         action="store_true",
-        help=(
-            "Allow unresolved references inside locally defined packages "
-            "to be imported as external objects"
-        ),
+        help=("Allow unresolved references inside locally defined packages to be imported as external objects"),
     )
     args = cast("BuildArguments", parser.parse_args())
 
@@ -127,6 +115,7 @@ def main() -> None:
                 force=args.force,
                 re_cache=args.re_cache,
                 allow_unknown_internal_references=args.allow_unknown_internal_references,
+                compress=args.compress,
             ),
         )
 

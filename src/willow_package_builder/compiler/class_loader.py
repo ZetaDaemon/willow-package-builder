@@ -11,22 +11,18 @@ from willow_package_builder.logging import (
     info,
     warn,
 )
-from willow_package_builder.package_config import collect_visible_packages
+from willow_package_builder.package_config import CLASSES_DIRECTORY_NAME, collect_visible_packages
 from willow_package_builder.properties.reference_text import parse_reference_text
 from willow_package_builder.upackage import CORE_CLASS_PATH, FName, ReferencePath
 
 from .cache.cache import load_or_parse_class
-from .semantics.reference_database import (
-    ARRAY_TYPE,
-    CLASS_TYPE,
-    DELEGATE_TYPE,
-    MAP_TYPE,
-    PRIMITIVE_TYPES,
-)
+from .semantics.delegates import delegate_property_declaration
+from .semantics.reference_database import ARRAY_TYPE, CLASS_TYPE, DELEGATE_TYPE, MAP_TYPE, PRIMITIVE_TYPES
 from .semantics.types import ResolvedType, TypeCategory
 from .source import tokenize_source
 from .syntax.declarations import (
     ClassDeclaration,
+    FunctionCategory,
     FunctionDeclaration,
     OperatorDeclaration,
     ParameterDeclaration,
@@ -61,9 +57,9 @@ class ClassLoader:
     references: ReferenceDatabase
 
     sources: dict[ReferencePath, ClassSource] = field(default_factory=dict, init=False, repr=False)
-    _member_type_sources: dict[FName, list[ReferencePath]] = field(
-        default_factory=dict, init=False, repr=False
-    )
+    include_dependencies: dict[Path, dict[Path, str]] = field(default_factory=dict, init=False, repr=False)
+
+    _member_type_sources: dict[FName, list[ReferencePath]] = field(default_factory=dict, init=False, repr=False)
     _indexed_member_packages: set[FName] = field(default_factory=set, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -84,24 +80,15 @@ class ClassLoader:
         return tuple(path for path in self.sources if path.get_outer().name == package_name)
 
     def load_classes(
-        self,
-        class_names: Iterable[ReferencePath],
-        current_package: FName,
-        visible_packages: set[FName],
+        self, class_names: Iterable[ReferencePath], current_package: FName, visible_packages: set[FName]
     ) -> None:
         """Validate class names against the prepared declaration registry."""
         for name in class_names:
-            self.references.resolve_class_path(
-                name, current_package, visible_packages, include_intrinsics=True
-            )
+            self.references.resolve_class_path(name, current_package, visible_packages, include_intrinsics=True)
 
-    def _load_known_class(
-        self, name: ReferencePath, config: PackageConfig, visible: set[FName]
-    ) -> bool:
+    def _load_known_class(self, name: ReferencePath, config: PackageConfig, visible: set[FName]) -> bool:
         """Load a name if it identifies an indexed class or an intrinsic."""
-        available = (
-            self.sources.keys() | self.references.classes.keys() | self.references.intrinsics.keys()
-        )
+        available = self.sources.keys() | self.references.classes.keys() | self.references.intrinsics.keys()
 
         if name.outer is not None:
             known = name in available
@@ -163,10 +150,7 @@ class ClassLoader:
         self._load_known_class(owner_name, config, visible)
 
     def _load_function_body_dependencies(
-        self,
-        class_path: ReferencePath,
-        function: FunctionDeclaration | OperatorDeclaration,
-        config: PackageConfig,
+        self, class_path: ReferencePath, function: FunctionDeclaration | OperatorDeclaration, config: PackageConfig
     ) -> None:
         if config.name in self.references.reference_packages:
             return
@@ -184,9 +168,7 @@ class ClassLoader:
             for variable in variables:
                 with error_context(source=self.source_path(class_path), location=variable.location):
                     self._load_dimension_dependencies(variable, class_path, config, visible)
-                    self._load_type_dependencies(
-                        variable.type_ref, class_path, config, visible, parents
-                    )
+                    self._load_type_dependencies(variable.type_ref, class_path, config, visible, parents)
 
     def _load_declaration_dependencies(
         self, class_path: ReferencePath, declaration: ClassDeclaration, config: PackageConfig
@@ -203,41 +185,27 @@ class ClassLoader:
         for variable in declaration.variables:
             with error_context(source=self.source_path(class_path), location=variable.location):
                 self._load_dimension_dependencies(variable, class_path, config, visible)
-                self._load_type_dependencies(
-                    variable.type_ref, class_path, config, visible, parents
-                )
+                self._load_type_dependencies(variable.type_ref, class_path, config, visible, parents)
 
         for struct in declaration.structs:
             with error_context(source=self.source_path(class_path), location=struct.location):
                 if struct.parent is not None:
-                    self._load_type_dependencies(
-                        TypeReference(struct.parent), class_path, config, visible, parents
-                    )
+                    self._load_type_dependencies(TypeReference(struct.parent), class_path, config, visible, parents)
 
                 for variable in struct.variables:
-                    with error_context(
-                        source=self.source_path(class_path), location=variable.location
-                    ):
+                    with error_context(source=self.source_path(class_path), location=variable.location):
                         self._load_dimension_dependencies(variable, class_path, config, visible)
-                        self._load_type_dependencies(
-                            variable.type_ref, class_path, config, visible, parents
-                        )
+                        self._load_type_dependencies(variable.type_ref, class_path, config, visible, parents)
 
         for function in (*declaration.functions, *declaration.operators):
             with error_context(source=self.source_path(class_path), location=function.location):
                 if function.return_type is not None:
-                    self._load_type_dependencies(
-                        function.return_type, class_path, config, visible, parents
-                    )
+                    self._load_type_dependencies(function.return_type, class_path, config, visible, parents)
 
                 for parameter in function.parameters:
-                    with error_context(
-                        source=self.source_path(class_path), location=parameter.location
-                    ):
+                    with error_context(source=self.source_path(class_path), location=parameter.location):
                         self._load_dimension_dependencies(parameter, class_path, config, visible)
-                        self._load_type_dependencies(
-                            parameter.type_ref, class_path, config, visible, parents
-                        )
+                        self._load_type_dependencies(parameter.type_ref, class_path, config, visible, parents)
 
                 self._load_function_body_dependencies(class_path, function, config)
 
@@ -257,9 +225,7 @@ class ClassLoader:
                 if struct_path is None:
                     member = self.references.resolve_variable(owner_class, name, parents)
                 else:
-                    member = self.references.resolve_struct_variable(
-                        struct_path, name, parents, visible
-                    )
+                    member = self.references.resolve_struct_variable(struct_path, name, parents, visible)
             except UnknownPropertyError as error:
                 if config.name not in self.references.reference_packages:
                     raise
@@ -273,36 +239,26 @@ class ClassLoader:
                 continue
 
             field_config = next(
-                package
-                for package in self.packages
-                if package.name == member.owner_class.get_outer().name
+                package for package in self.packages if package.name == member.owner_class.get_outer().name
             )
             field_visible = collect_visible_packages(field_config, self.packages)
             definition = member.declaration
 
-            with error_context(
-                source=self.source_path(member.owner_class), location=definition.location
-            ):
+            with error_context(source=self.source_path(member.owner_class), location=definition.location):
                 self._load_type_dependencies(
                     definition.type_ref, member.owner_class, field_config, field_visible, parents
                 )
                 parents = self.references.resolve_parent_classes(self.packages)
-                resolved = self.references.resolve_type(
-                    definition.type_ref, member.owner_class, field_visible, parents
-                )
+                resolved = self.references.resolve_type(definition.type_ref, member.owner_class, field_visible, parents)
 
                 self._load_field_default_dependencies(definition, resolved, raw_value, config)
 
-    def _load_default_value_dependencies(
-        self, value: object, resolved: ResolvedType, config: PackageConfig
-    ) -> None:
+    def _load_default_value_dependencies(self, value: object, resolved: ResolvedType, config: PackageConfig) -> None:
         match resolved.category:
             case TypeCategory.ARRAY:
                 if isinstance(value, list):
                     for element in cast("list[object]", value):
-                        self._load_default_value_dependencies(
-                            element, resolved.arguments[0], config
-                        )
+                        self._load_default_value_dependencies(element, resolved.arguments[0], config)
 
             case TypeCategory.STRUCT:
                 if isinstance(value, dict):
@@ -359,9 +315,7 @@ class ClassLoader:
                         return
 
                     parents = self.references.resolve_parent_classes(self.packages)
-                    is_class_reference |= self.references.is_subclass(
-                        annotation_path, CORE_CLASS_PATH, parents
-                    )
+                    is_class_reference |= self.references.is_subclass(annotation_path, CORE_CLASS_PATH, parents)
 
                 if is_class_reference:
                     self.load_classes((path,), config.name, visible)
@@ -378,17 +332,11 @@ class ClassLoader:
         self._load_default_dependencies(properties, class_path, config)
 
     def _load_field_default_dependencies(
-        self,
-        definition: VariableDeclaration,
-        resolved: ResolvedType,
-        raw_value: object,
-        config: PackageConfig,
+        self, definition: VariableDeclaration, resolved: ResolvedType, raw_value: object, config: PackageConfig
     ) -> None:
         if isinstance(raw_value, ArrayDefaults):
             if raw_value.has_initial:
-                self._load_field_default_dependencies(
-                    definition, resolved, raw_value.initial, config
-                )
+                self._load_field_default_dependencies(definition, resolved, raw_value.initial, config)
 
             if definition.array_dimension == 1:
                 if resolved.category is not TypeCategory.ARRAY:
@@ -422,7 +370,11 @@ class ClassLoader:
             if owner.get_outer().name != package_name:
                 continue
 
-            tokens = tokenize_source(source.path.read_bytes(), source.path)
+            tokens = tokenize_source(
+                source.path.read_bytes(),
+                source.path,
+                classes_directory=source.config.directory / CLASSES_DIRECTORY_NAME,
+            ).tokens
             depth = 0
 
             for index, token in enumerate(tokens):
@@ -449,9 +401,7 @@ class ClassLoader:
                 name = tokens[position]
 
                 if name.category is not TokenCategory.IDENTIFIER:
-                    with error_context(
-                        source=source.path, location=SourceLocation(name.line, name.column)
-                    ):
+                    with error_context(source=source.path, location=name.location):
                         msg = f"Expected: {keyword} name; received: {name}"
                         raise CompilationError(msg)
 
@@ -465,9 +415,7 @@ class ClassLoader:
 
         self._indexed_member_packages.add(package_name)
 
-    def _load_known_member_type(
-        self, name: FName, config: PackageConfig, visible: set[FName]
-    ) -> bool:
+    def _load_known_member_type(self, name: FName, config: PackageConfig, visible: set[FName]) -> bool:
         """Find an unqualified struct or enum and load its declaring class."""
         package_key = config.name
         allowed = {package_key, *(package for package in visible)}
@@ -475,11 +423,7 @@ class ClassLoader:
         for package in sorted(allowed):
             self.index_member_types(package)
 
-        candidates = [
-            owner
-            for owner in self._member_type_sources.get(name, ())
-            if owner.get_outer().name in allowed
-        ]
+        candidates = [owner for owner in self._member_type_sources.get(name, ()) if owner.get_outer().name in allowed]
 
         local = [owner for owner in candidates if owner.get_outer().name == package_key]
         candidates = local or candidates
@@ -522,9 +466,7 @@ class ClassLoader:
         if name is None:
             return
 
-        declaration.array_dimension = self.references.resolve_array_dimension(
-            name, owner_class, visible, parents
-        )
+        declaration.array_dimension = self.references.resolve_array_dimension(name, owner_class, visible, parents)
 
     def _load_class_declaration(self, key: ReferencePath) -> ClassDeclaration | None:
         """Parse and register one class without traversing dependencies."""
@@ -539,14 +481,27 @@ class ClassLoader:
 
         with error_context(source=source.path, location=None):
             cached = load_or_parse_class(source.config, source.path, self.references)
+
+        dependencies = self.include_dependencies.setdefault(source.config.directory, {})
+        dependencies.update(cached.dependencies)
         declaration = cached.declaration
 
         if declaration.name != FName(source.path.stem):
-            msg = (
-                f"{source.path}: Declared class {declaration.name!r} "
-                "does not match the source filename"
-            )
+            msg = f"{source.path}: Declared class {declaration.name!r} does not match the source filename"
             raise CompilationError(msg)
+
+        variable_names = {variable.name for variable in declaration.variables}
+
+        for function in declaration.functions:
+            if function.func_category is not FunctionCategory.DELEGATE:
+                continue
+
+            variable = delegate_property_declaration(key, function)
+            if variable.name in variable_names:
+                continue
+
+            declaration.variables.append(variable)
+            variable_names.add(variable.name)
 
         self.references.add_class(source.config.name, declaration)
 
@@ -562,11 +517,7 @@ class ClassLoader:
                 if definition is not declaration:
                     display_path = f"{class_path}.{definition.name}"
 
-                msg = (
-                    f"{source.path}: {display_path}: "
-                    "Skipped invalid default block: "
-                    f"{definition.default_parse_error}"
-                )
+                msg = f"{source.path}: {display_path}: Skipped invalid default block: {definition.default_parse_error}"
                 warn(WarningCode.INVALID_REFERENCE_DEFAULT, msg)
 
         return declaration
@@ -578,9 +529,7 @@ class ClassLoader:
         self._load_default_dependencies(declaration.parsed_defaults, class_path, config)
 
         for struct in declaration.structs:
-            self._load_default_dependencies(
-                struct.parsed_defaults, class_path, config, class_path + struct.name
-            )
+            self._load_default_dependencies(struct.parsed_defaults, class_path, config, class_path + struct.name)
 
     def _resolve_declaration_dimensions(
         self, class_path: ReferencePath, declaration: ClassDeclaration, config: PackageConfig
@@ -615,9 +564,7 @@ class ClassLoader:
     def resolve_dimensions(self, class_order: Iterable[ReferencePath]) -> None:
         """Resolve named dimensions after all declarations are registered."""
         for key in class_order:
-            self._resolve_declaration_dimensions(
-                key, self.references.classes[key], self.sources[key].config
-            )
+            self._resolve_declaration_dimensions(key, self.references.classes[key], self.sources[key].config)
 
         info("Resolved named array dimensions")
 

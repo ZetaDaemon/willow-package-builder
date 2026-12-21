@@ -49,7 +49,7 @@ from willow_package_builder.compiler.syntax.statements import (
     SwitchStatement,
     WhileStatement,
 )
-from willow_package_builder.logging import SourceLocation, error_context
+from willow_package_builder.logging import error_context
 from willow_package_builder.upackage import FName, ReferencePath
 
 from .declaration_syntax_parser import DeclarationSyntaxParser
@@ -57,11 +57,8 @@ from .declaration_syntax_parser import DeclarationSyntaxParser
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from willow_package_builder.compiler.semantics.expression_resolver import ExpressionResolver
-    from willow_package_builder.compiler.syntax.declarations import (
-        FunctionDeclaration,
-        VariableDeclaration,
-    )
+    from willow_package_builder.compiler.semantics.resolution import ExpressionResolver
+    from willow_package_builder.compiler.syntax.declarations import FunctionDeclaration, VariableDeclaration
 
 
 class FunctionParser(DeclarationSyntaxParser):
@@ -74,9 +71,7 @@ class FunctionParser(DeclarationSyntaxParser):
         self.expression_resolver = expression_resolver
 
     @classmethod
-    def from_tokens(
-        cls, tokens: Sequence[Token], expression_resolver: ExpressionResolver | None = None
-    ) -> Self:
+    def from_tokens(cls, tokens: Sequence[Token], expression_resolver: ExpressionResolver | None = None) -> Self:
         line = 1
         column = 1
 
@@ -85,7 +80,7 @@ class FunctionParser(DeclarationSyntaxParser):
             line = last.line
             column = last.column + len(last)
 
-        eof = Token(TokenCategory.EOF, "", line, column)
+        eof = Token(TokenCategory.EOF, "", line, column, source=tokens[-1].source if tokens else None)
 
         return cls([*tokens, eof], expression_resolver=expression_resolver)
 
@@ -204,19 +199,12 @@ class FunctionParser(DeclarationSyntaxParser):
                             self.expect(Punctuation.RIGHT_PAREN)
 
                         return NewExpression(
-                            outer=outer,
-                            object_class=object_class,
-                            name=name,
-                            flags=flags,
-                            template=template,
+                            outer=outer, object_class=object_class, name=name, flags=flags, template=template
                         )
 
                     case _:
                         resolver = self.expression_resolver
-                        if resolver is not None and self.peek() not in (
-                            Punctuation.LEFT_PAREN,
-                            Punctuation.DOT,
-                        ):
+                        if resolver is not None and self.peek() not in (Punctuation.LEFT_PAREN, Punctuation.DOT):
                             constant = resolver.resolve_numeric_constant(token.fname)
                             if constant is not None:
                                 return constant
@@ -236,7 +224,7 @@ class FunctionParser(DeclarationSyntaxParser):
                 value = str(token)[1:-1]
 
                 if "\\" in value:
-                    with error_context(location=SourceLocation(token.line, token.column)):
+                    with error_context(location=token.location):
                         msg = "String escape decoding is not implemented yet"
                         raise NotImplementedError(msg)
 
@@ -247,7 +235,7 @@ class FunctionParser(DeclarationSyntaxParser):
                 value = str(token)[1:-1]
 
                 if "\\" in value:
-                    with error_context(location=SourceLocation(token.line, token.column)):
+                    with error_context(location=token.location):
                         msg = "Name literal escapes are not implemented"
                         raise NotImplementedError(msg)
 
@@ -277,8 +265,7 @@ class FunctionParser(DeclarationSyntaxParser):
         if (
             enum_hint is not None
             and self.peek().category is TokenCategory.IDENTIFIER
-            and self.peek(1)
-            not in (Punctuation.DOT, Punctuation.LEFT_PAREN, Punctuation.LEFT_BRACKET)
+            and self.peek(1) not in (Punctuation.DOT, Punctuation.LEFT_PAREN, Punctuation.LEFT_BRACKET)
         ):
             member = resolver.resolve_enum_value(self.peek().fname, expected_enum=enum_hint)
 
@@ -295,6 +282,11 @@ class FunctionParser(DeclarationSyntaxParser):
             if operator is None:
                 break
 
+            if operator in (Operator.EQUAL_EQUAL, Operator.NOT_EQUAL):
+                binding = resolver.resolve_function_reference(left)
+                if binding is not None:
+                    left = binding
+
             left_type = resolver.type_of(left)
             precedence = resolver.binary_precedence(operator, left_type)
 
@@ -307,14 +299,17 @@ class FunctionParser(DeclarationSyntaxParser):
             self.advance()
             right = self.parse_expression(
                 precedence - 1,
-                enum_hint=(
-                    left_type.declaration_path if left_type.category is TypeCategory.ENUM else None
-                ),
+                enum_hint=(left_type.declaration_path if left_type.category is TypeCategory.ENUM else None),
             )
 
             expression = BinaryExpression(left, operator, right)
-            resolver.resolve_operator(expression)
-            left = expression
+            comparison = resolver.resolve_delegate_comparison(expression)
+
+            if comparison is not None:
+                left = comparison
+            else:
+                resolver.resolve_operator(expression)
+                left = expression
 
         if maximum_precedence is None and self.match(Operator.QUESTION):
             when_true = self.parse_expression()
@@ -363,11 +358,7 @@ class FunctionParser(DeclarationSyntaxParser):
             raise ValueError(msg)
 
         expression_type = resolver.type_of(expression)
-        enum_hint = (
-            expression_type.declaration_path
-            if expression_type.category is TypeCategory.ENUM
-            else None
-        )
+        enum_hint = expression_type.declaration_path if expression_type.category is TypeCategory.ENUM else None
 
         cases: list[SwitchCase] = []
         current_case: SwitchCase | None = None
@@ -375,7 +366,7 @@ class FunctionParser(DeclarationSyntaxParser):
 
         while not self.match(Punctuation.RIGHT_BRACE):
             token = self.peek()
-            location = SourceLocation(token.line, token.column)
+            location = token.location
 
             if token.category is TokenCategory.EOF:
                 msg = "Unterminated switch statement"
@@ -455,16 +446,10 @@ class FunctionParser(DeclarationSyntaxParser):
                 raise ValueError(msg)
 
             scope = resolver.scope
-            return_type = resolver.resolve_declared_type(
-                scope.function.return_type, scope.class_path
-            )
+            return_type = resolver.resolve_declared_type(scope.function.return_type, scope.class_path)
 
             value = self.parse_expression(
-                enum_hint=(
-                    return_type.declaration_path
-                    if return_type.category is TypeCategory.ENUM
-                    else None
-                )
+                enum_hint=(return_type.declaration_path if return_type.category is TypeCategory.ENUM else None)
             )
             self.expect(Punctuation.SEMICOLON)
             return ReturnStatement(value)
@@ -517,11 +502,7 @@ class FunctionParser(DeclarationSyntaxParser):
                 raise ValueError(msg)
             target_type = resolver.type_of(expression)
             value = self.parse_expression(
-                enum_hint=(
-                    target_type.declaration_path
-                    if target_type.category is TypeCategory.ENUM
-                    else None
-                )
+                enum_hint=(target_type.declaration_path if target_type.category is TypeCategory.ENUM else None)
             )
             self.expect(Punctuation.SEMICOLON)
             return AssignmentStatement(expression, value)
@@ -531,7 +512,7 @@ class FunctionParser(DeclarationSyntaxParser):
 
     def parse_statement(self) -> Statement:
         token = self.peek()
-        location = SourceLocation(token.line, token.column)
+        location = token.location
         resolver = self.expression_resolver
 
         if resolver is None:
@@ -571,7 +552,7 @@ class FunctionParser(DeclarationSyntaxParser):
 
     def parse_for_clause(self) -> Statement:
         token = self.peek()
-        location = SourceLocation(token.line, token.column)
+        location = token.location
         expression = self.parse_expression()
 
         if self.match(Operator.EQUAL):
@@ -581,11 +562,7 @@ class FunctionParser(DeclarationSyntaxParser):
                 raise ValueError(msg)
             target_type = resolver.type_of(expression)
             value = self.parse_expression(
-                enum_hint=(
-                    target_type.declaration_path
-                    if target_type.category is TypeCategory.ENUM
-                    else None
-                )
+                enum_hint=(target_type.declaration_path if target_type.category is TypeCategory.ENUM else None)
             )
             return AssignmentStatement(expression, value, location=location)
 
@@ -637,16 +614,12 @@ class FunctionParser(DeclarationSyntaxParser):
                     expression = DefaultPropertyExpression(expression, name)
                     continue
 
-                if isinstance(expression, ClassLiteralExpression) and self.match(
-                    VariableModifier.CONST
-                ):
+                if isinstance(expression, ClassLiteralExpression) and self.match(VariableModifier.CONST):
                     self.expect(Punctuation.DOT)
                     name_token = self.expect_identifier()
                     name = name_token.fname
 
-                    owner = resolver.resolve_declared_type(
-                        TypeReference(expression.path), resolver.scope.class_path
-                    )
+                    owner = resolver.resolve_declared_type(TypeReference(expression.path), resolver.scope.class_path)
                     path = owner.declaration_path
                     if path is None:
                         msg = f"Constant owner {owner} has no declaration path"
@@ -691,10 +664,7 @@ class FunctionParser(DeclarationSyntaxParser):
                     or resolver.is_object_cast_target(expression.name)
                 ):
                     if len(arguments) != 1 or (operand := arguments[0]) is None:
-                        msg = (
-                            f"{target}(...) has an invalid argument count\n"
-                            f"Expected: 1; received: {len(arguments)}"
-                        )
+                        msg = f"{target}(...) has an invalid argument count\nExpected: 1; received: {len(arguments)}"
                         raise self._error(msg, call_token)
 
                     expression = CastExpression(TypeReference(target), operand)
@@ -710,9 +680,7 @@ class FunctionParser(DeclarationSyntaxParser):
                 continue
 
             operator_name = self.peek().operator_name
-            if operator_name is not None and resolver.has_unary_operator(
-                operator_name, OperatorCategory.POSTFIX
-            ):
+            if operator_name is not None and resolver.has_unary_operator(operator_name, OperatorCategory.POSTFIX):
                 # we already got what we needed in operator_name, now just progress the parser.
                 self.advance()
                 expression = UnaryExpression(operator_name, expression, OperatorCategory.POSTFIX)
@@ -730,9 +698,7 @@ class FunctionParser(DeclarationSyntaxParser):
 
         operator_name = self.peek().operator_name
 
-        if operator_name is not None and resolver.has_unary_operator(
-            operator_name, OperatorCategory.PREFIX
-        ):
+        if operator_name is not None and resolver.has_unary_operator(operator_name, OperatorCategory.PREFIX):
             # we already got what we needed in operator_name, now just progress the parser.
             self.advance()
             operand = self.parse_unary_expression()

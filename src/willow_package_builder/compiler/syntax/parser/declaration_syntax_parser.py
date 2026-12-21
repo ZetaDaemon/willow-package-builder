@@ -8,7 +8,6 @@ from willow_package_builder.compiler.syntax.keyword import ScriptKeywords
 from willow_package_builder.compiler.syntax.lexer import Token, TokenCategory
 from willow_package_builder.compiler.syntax.modifiers import VariableModifier
 from willow_package_builder.compiler.syntax.punctuation import Operator, Punctuation
-from willow_package_builder.logging import SourceLocation
 from willow_package_builder.upackage import ReferencePath
 
 from .token_parser import TokenParser
@@ -30,7 +29,7 @@ class DeclarationSyntaxParser(TokenParser):
         if len(token_text := str(token)) > 1:
             self.tokens.insert(
                 self.position,
-                Token(TokenCategory.SYMBOL, token_text[1:], token.line, token.column + 1),
+                Token(TokenCategory.SYMBOL, token_text[1:], token.line, token.column + 1, source=token.source),
             )
 
     def parse_type(self, *, allow_modifiers: bool = False) -> TypeReference:
@@ -100,7 +99,7 @@ class DeclarationSyntaxParser(TokenParser):
                     tuple(modifiers),
                     category_tokens,
                     array_dimension_name,
-                    location=SourceLocation(name_token.line, name_token.column),
+                    location=name_token.location,
                 )
             )
 
@@ -123,10 +122,7 @@ class DeclarationSyntaxParser(TokenParser):
             dimension = int(token)
 
             if not 1 < dimension <= MAX_FIXED_ARRAY_DIMENSION:
-                msg = (
-                    "Invalid fixed-array dimension\n"
-                    f"Expected: 2–{MAX_FIXED_ARRAY_DIMENSION}; received: {dimension}"
-                )
+                msg = f"Invalid fixed-array dimension\nExpected: 2–{MAX_FIXED_ARRAY_DIMENSION}; received: {dimension}"
                 raise self._error(msg, token)
 
         elif token.category is TokenCategory.IDENTIFIER:

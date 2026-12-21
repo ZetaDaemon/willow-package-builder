@@ -10,6 +10,7 @@ from willow_package_builder.compiler.source import tokenize_source
 from willow_package_builder.compiler.syntax.declarations import ClassDeclaration
 from willow_package_builder.compiler.syntax.parser import DeclarationParser
 from willow_package_builder.logging import error_context, info
+from willow_package_builder.package_config import CLASSES_DIRECTORY_NAME
 
 if TYPE_CHECKING:
     from willow_package_builder.compiler.semantics.reference_database import ReferenceDatabase
@@ -17,8 +18,8 @@ if TYPE_CHECKING:
     from willow_package_builder.upackage import FName
 
 
-CLASS_CACHE_SCHEMA_VERSION = 24
-DECLARATION_PARSER_VERSION = 21
+CLASS_CACHE_SCHEMA_VERSION = 25
+DECLARATION_PARSER_VERSION = 23
 
 
 @dataclass
@@ -34,6 +35,7 @@ class CachedClass:
     _: KW_ONLY
 
     reference_only: bool
+    dependencies: tuple[tuple[Path, str], ...]
 
 
 def write_cached_class(path: Path, cached: CachedClass) -> None:
@@ -53,9 +55,15 @@ def read_cached_class(path: Path) -> CachedClass:
     return cached
 
 
-def load_or_parse_class(
-    config: PackageConfig, source_path: Path, references: ReferenceDatabase
-) -> CachedClass:
+def _dependencies_unchanged(dependencies: tuple[tuple[Path, str], ...]) -> bool:
+    """Check that every included file still has its cached contents."""
+    try:
+        return all(sha256(path.read_bytes()).hexdigest() == expected_hash for path, expected_hash in dependencies)
+    except OSError:
+        return False
+
+
+def load_or_parse_class(config: PackageConfig, source_path: Path, references: ReferenceDatabase) -> CachedClass:
     reference_only = config.name in references.reference_packages
     source_path = source_path.resolve()
     relative_path = source_path.relative_to(config.directory)
@@ -69,14 +77,7 @@ def load_or_parse_class(
 
     if not get_build_settings().re_cache:
         with contextlib.suppress(
-            OSError,
-            ValueError,
-            TypeError,
-            KeyError,
-            AttributeError,
-            EOFError,
-            ImportError,
-            pickle.UnpicklingError,
+            OSError, ValueError, TypeError, KeyError, AttributeError, EOFError, ImportError, pickle.UnpicklingError
         ):
             cached = read_cached_class(cache_path)
 
@@ -89,6 +90,7 @@ def load_or_parse_class(
         and cached.source_hash == source_hash
         and isinstance(cached.declaration, ClassDeclaration)
         and cached.reference_only == reference_only
+        and _dependencies_unchanged(cached.dependencies)
     ):
         return cached
 
@@ -98,12 +100,18 @@ def load_or_parse_class(
         info(f"Parsing class {config.name}.{source_path.stem}")
 
     with error_context(source=source_path):
-        declaration = DeclarationParser(
-            tokenize_source(source_bytes, source_path), references, config.name
-        ).parse_class_declaration()
+        tokenized = tokenize_source(
+            source_bytes, source_path, classes_directory=config.directory / CLASSES_DIRECTORY_NAME
+        )
+        declaration = DeclarationParser(tokenized.tokens, references, config.name).parse_class_declaration()
 
     cached = CachedClass(
-        config.name, relative_path, source_hash, declaration, reference_only=reference_only
+        config.name,
+        relative_path,
+        source_hash,
+        declaration,
+        reference_only=reference_only,
+        dependencies=tokenized.dependencies,
     )
 
     write_cached_class(cache_path, cached)

@@ -18,11 +18,10 @@ class BuildSettings:
     force: bool = False
     re_cache: bool = False
     allow_unknown_internal_references: bool = False
+    compress: bool = False
 
 
-_active_settings: ContextVar[BuildSettings | None] = ContextVar(
-    "active_build_settings", default=None
-)
+_active_settings: ContextVar[BuildSettings | None] = ContextVar("active_build_settings", default=None)
 
 
 def get_build_settings() -> BuildSettings:

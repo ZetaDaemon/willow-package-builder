@@ -1,4 +1,3 @@
-# ty: ignore[non-literal-typed-dict-key]
 from typing import ClassVar, Protocol, TypedDict, override
 
 from willow_package_builder.games import TargetGame
@@ -80,10 +79,12 @@ def resolve_index(
                 msg = f"Specify either {init_name} or {index_name}"
                 raise ObjectDefinitionError(msg)
 
-            part[index_name] = lookup_index(part.pop(init_name), consolidated_initdata)  # ty: ignore[no-matching-overload]
+            # pyrefly: ignore[no-matching-overload, unsupported-operation]
+            part[index_name] = lookup_index(part.pop(init_name), consolidated_initdata)
 
     elif index_name in part:
         with error_context(field=index_name):
+            # pyrefly: ignore[bad-typed-dict-key]
             index = part[index_name]
             if (
                 type(index) is not int
@@ -100,13 +101,12 @@ def resolve_index(
 
     else:
         with error_context(field=init_name):
+            # pyrefly: ignore[unsupported-operation]
             part[index_name] = lookup_index(default, consolidated_initdata)
 
 
 def consolidate_parts(
-    parts: list[PartGradeWeightData],
-    consolidated_initdata: list[AttributeInitializationData],
-    original_table_size: int,
+    parts: list[PartGradeWeightData], consolidated_initdata: list[AttributeInitializationData], original_table_size: int
 ) -> None:
     for part_index, part in enumerate(parts):
         with error_context(index=part_index):
@@ -178,6 +178,7 @@ class WeaponPartListDefinitionHandler(ClassHandler[WeaponPartListDefinitionField
             for initializer in table:
                 normalise_initdata(initializer)
         else:
+            # pyrefly: ignore[implicit-any-empty-container]
             table = []
 
         original_table_size = len(table)

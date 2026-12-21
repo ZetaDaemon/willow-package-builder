@@ -2,6 +2,7 @@ import struct
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from enum import IntEnum
 from typing import TYPE_CHECKING, ClassVar, Self, override
 
 from willow_package_builder.games import get_game
@@ -26,6 +27,13 @@ FIRST_DIRECT_NATIVE = 0x70
 LAST_DIRECT_NATIVE = 0xFF
 
 UINT16_MAX = (1 << 16) - 1
+
+
+class PropertyType(IntEnum):
+    """Native property type codes used without a property reference."""
+
+    NONE = 0
+    DELEGATE = 7
 
 
 class BytecodeItem(ABC):
@@ -557,6 +565,7 @@ class Bytecode:
         *,
         class_context: bool = False,
         skip: BytecodeLabel | None = None,
+        null_property_type: PropertyType = PropertyType.NONE,
     ) -> Generator[None]:
         origin = BytecodeLabel()
         end = BytecodeLabel() if skip is None else skip
@@ -565,7 +574,7 @@ class Bytecode:
         self += receiver
         self += BytecodeRelativeJump(origin, end)
         self += BytecodeReference(result_property)
-        self += struct.pack("<B", 0)
+        self += struct.pack("<B", null_property_type)
         self += origin
 
         yield

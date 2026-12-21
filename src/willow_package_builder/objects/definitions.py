@@ -18,6 +18,8 @@ class ObjectDefinitionFlag(StrEnum):
 
     PUBLIC = "PUBLIC"
     KEEP_ALIVE = "KEEP_ALIVE"
+    NO_KEEP_ALIVE = "NO_KEEP_ALIVE"
+    ARCHETYPE_OBJECT = "ARCHETYPE_OBJECT"
 
 
 class ObjectField(StrEnum):
@@ -66,6 +68,4 @@ class ObjectDefinition(Definition):
     _: KW_ONLY
     yaml_root: ReferencePath | None = field(default=None, kw_only=True)
     location: SourceLocation | None = None
-    source_locations: dict[tuple[str | int, ...], SourceLocation] = field(
-        default_factory=dict, repr=False
-    )
+    source_locations: dict[tuple[str | int, ...], SourceLocation] = field(default_factory=dict, repr=False)

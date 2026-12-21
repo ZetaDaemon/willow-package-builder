@@ -7,6 +7,8 @@ if TYPE_CHECKING:
 
 
 class EmissionContext(Protocol):
+    """Describe package-building services required by bytecode emission."""
+
     @property
     def package(self) -> Package:
         """Get the package."""
@@ -19,15 +21,16 @@ class EmissionContext(Protocol):
     def context(self) -> BuildContext:
         """Get the context."""
 
-    def class_object_reference(
-        self, class_path: ReferencePath, *, default_object: bool = False
-    ) -> ReferencePath: ...
+    def class_object_reference(self, class_path: ReferencePath, *, default_object: bool = False) -> ReferencePath:
+        """Resolve a class or its default object to a package reference."""
 
     def ensure_import(
         self, name: FName, outer: ReferencePath, class_package: FName, class_name: FName
     ) -> ReferencePath:
         """Ensure an object is imported."""
 
-    def function_reference(self, function_path: ReferencePath) -> ReferencePath: ...
+    def function_reference(self, function_path: ReferencePath) -> ReferencePath:
+        """Resolve a function declaration to a package reference."""
 
-    def struct_reference(self, struct_path: ReferencePath) -> ReferencePath: ...
+    def struct_reference(self, struct_path: ReferencePath) -> ReferencePath:
+        """Resolve a script struct declaration to a package reference."""

@@ -3,10 +3,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Required, TypedDict, 
 
 from willow_package_builder.compiler.syntax.keyword import Keyword, KeywordEnum
 from willow_package_builder.games import TargetGame
-from willow_package_builder.handlers.classes.class_handler import (
-    ClassHandler,
-    field_validation_error,
-)
+from willow_package_builder.handlers.classes.class_handler import ClassHandler, field_validation_error
 from willow_package_builder.logging import ObjectDefinitionError, error_context
 from willow_package_builder.payloads.instance_payload import ObjectInstancePayload
 from willow_package_builder.upackage import CORE_OBJECT_PATH, FName, ReferencePath, UObject
@@ -205,7 +202,8 @@ def validate_value(value: object, annotation: object) -> None:
 
 def validate_variable(variable: BehaviorVariableData) -> object:
     """Validate a YAML variable and return its value with defaults applied."""
-    variable_type = EBehaviorVariableType(Keyword(variable["Type"]))  # ty: ignore[invalid-argument-type]
+    # pyrefly: ignore[bad-argument-type]
+    variable_type = EBehaviorVariableType(Keyword(variable["Type"]))
     value = variable.get("Value")
 
     empty_link = {"ArrayIndexAndLength": 0}
@@ -339,10 +337,7 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
         self.validate_field(BEHAVIOR_SEQUENCES_FIELD)
 
         for sequence_index, sequence in enumerate(self.reference.BehaviorSequences):
-            with (
-                error_context(field="BehaviorSequences", index=sequence_index),
-                error_context(field="VariableData"),
-            ):
+            with error_context(field="BehaviorSequences", index=sequence_index), error_context(field="VariableData"):
                 rows = sequence.get("VariableData", [])
 
                 if not isinstance(rows, list):
@@ -365,15 +360,11 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
             raise TypeError(msg)
 
     @override
-    def serialize(
-        self, obj: UObject, payload: ObjectInstancePayload, context: SerializationContext
-    ) -> bytes:
+    def serialize(self, obj: UObject, payload: ObjectInstancePayload, context: SerializationContext) -> bytes:
         properties = super().serialize(obj, payload, context)
         variables: list[bytes] = []
 
-        for variable, (sequence_index, variable_index) in zip(
-            self._variables, self._variable_indices, strict=True
-        ):
+        for variable, (sequence_index, variable_index) in zip(self._variables, self._variable_indices, strict=True):
             with (
                 error_context(field="BehaviorSequences", index=sequence_index),
                 error_context(field="VariableData", index=variable_index),
@@ -383,12 +374,9 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
 
         return properties + b"".join(variables)
 
-    def _serialize_variable(
-        self, variable: BehaviorVariableData, context: SerializationContext
-    ) -> bytes:
-        variable_type = EBehaviorVariableType(
-            Keyword(variable["Type"])  # ty: ignore[invalid-argument-type]
-        )
+    def _serialize_variable(self, variable: BehaviorVariableData, context: SerializationContext) -> bytes:
+        # pyrefly: ignore[bad-argument-type]
+        variable_type = EBehaviorVariableType(Keyword(variable["Type"]))
         value = variable["Value"]
 
         match variable_type:
@@ -432,9 +420,7 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
 
                 with error_context(field="Value"):
                     with error_context(field="BaseValueAttribute"):
-                        attr = self.resolve_object_reference(
-                            attr, ReferencePath("Engine.AttributeDefinition")
-                        )
+                        attr = self.resolve_object_reference(attr, ReferencePath("Engine.AttributeDefinition"))
                     with error_context(field="InitializationDefinition"):
                         initdef = self.resolve_object_reference(
                             initdef, ReferencePath("Engine.AttributeInitializationDefinition")
@@ -460,7 +446,8 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
                 direction_vect = cast("BVDirectionVectorData", value)
 
                 rel_dir = direction_vect["Direction"]
-                rel_dir = EDirectionRelativeToParent(Keyword(rel_dir))  # ty: ignore[invalid-argument-type]
+                # pyrefly: ignore[bad-argument-type]
+                rel_dir = EDirectionRelativeToParent(Keyword(rel_dir))
                 rel_dir = FName(rel_dir.text)
                 parent = direction_vect["ParentVariable"]["ArrayIndexAndLength"]
                 default_dir = direction_vect["DefaultDirection"]
@@ -497,14 +484,7 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
                 default_loc_var = attachment["DefaultLocationVariable"]["ArrayIndexAndLength"]
 
                 return struct.pack(
-                    "<i8sIfffi",
-                    source,
-                    name.serialize(context.package),
-                    default_to_source,
-                    dx,
-                    dy,
-                    dz,
-                    default_loc_var,
+                    "<i8sIfffi", source, name.serialize(context.package), default_to_source, dx, dy, dz, default_loc_var
                 )
 
             case EBehaviorVariableType.BVAR_UnaryMath:
@@ -530,9 +510,7 @@ class BehaviorProviderDefinitionHandler(ClassHandler[BehaviorProviderDefinitionF
                 con_var = flag["ContextVariable"]["ArrayIndexAndLength"]
                 flag_def = flag["FlagDef"]
                 with error_context(field="FlagDef"):
-                    flag_def = self.resolve_object_reference(
-                        flag_def, ReferencePath("GearboxFramework.FlagDefinition")
-                    )
+                    flag_def = self.resolve_object_reference(flag_def, ReferencePath("GearboxFramework.FlagDefinition"))
                 return struct.pack("<i4s", con_var, flag_def.serialize(context.package))
 
             case _:

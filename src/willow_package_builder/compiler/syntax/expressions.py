@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from willow_package_builder.upackage import FName, ReferencePath
 
 
+@dataclass
 class Expression(ABC):
     """Representation of code that produces or refers to a value."""
 
@@ -30,6 +31,21 @@ class IdentifierExpression(Expression):
 
 
 @dataclass
+class FunctionReferenceExpression(Expression):
+    """A function bound to self or an explicit receiver."""
+
+    function_path: ReferencePath
+    receiver: Expression | None = None
+
+
+@dataclass
+class EmptyDelegateExpression(Expression):
+    """An empty delegate with a resolved signature."""
+
+    signature_path: ReferencePath
+
+
+@dataclass
 class ClassLiteralExpression(Expression):
     path: ReferencePath
 
@@ -47,6 +63,15 @@ class NewExpression(Expression):
 class BinaryExpression(Expression):
     left: Expression
     operator: Operator | Keyword
+    right: Expression
+
+
+@dataclass
+class DelegateComparisonExpression(Expression):
+    """Equality or inequality between delegate values."""
+
+    left: Expression
+    operator: Operator
     right: Expression
 
 

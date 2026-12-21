@@ -10,12 +10,9 @@ from typing import TYPE_CHECKING, Literal, overload, override
 from uuid import UUID, uuid4
 from warnings import deprecated
 
-from willow_package_builder.logging import (
-    ObjectDefinitionError,
-    SourceLocation,
-    ValueBuildError,
-    error_context,
-)
+from willow_package_builder.logging import ObjectDefinitionError, SourceLocation, ValueBuildError, error_context
+
+from .compression import COMPRESSION_CHUNK_SIZE, compress_chunk
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -87,12 +84,14 @@ class PackageFlags(IntFlag):
     COOKED = 0x00000008
     CONTAINS_SCRIPT = 0x00200000
     STRIPPED_SOURCE = 0x40000000
+    STORE_COMPRESSED = 0x02000000
 
 
 class CompressionFlags(IntFlag):
     """CompressionFlags."""
 
     NONE = 0
+    LZO = 0x02
 
 
 @dataclass(init=False, eq=False, frozen=True)
@@ -226,9 +225,7 @@ class ReferencePath:
     def __init__(self, name: str | Name | FName | list[FName]) -> None: ...
     @overload
     def __init__(self, name: str | Name | FName, outer: ReferencePath | None) -> None: ...
-    def __init__(
-        self, name: str | Name | FName | list[FName] = "None", outer: ReferencePath | None = None
-    ) -> None:
+    def __init__(self, name: str | Name | FName | list[FName] = "None", outer: ReferencePath | None = None) -> None:
 
         if isinstance(name, str):
             segments = re.split(r"[:.]", name)
@@ -373,13 +370,15 @@ class ExternalReference:
 
 
 class ObjectPayload(ABC):
-    """ObjectPayload."""
+    """Serialized UObject data with a network index supplied by concrete payloads."""
+
+    net_index: int
 
     @abstractmethod
     def serialize(self, package: Package) -> bytes:
         """Convert to bytes."""
 
-    def serialize_at(self, package: Package, payload_offset: int | None) -> bytes:
+    def serialize_at(self, package: Package, payload_offset: int | None) -> bytes:  # noqa: ARG002
         """Serialize a payload with an optional final file offset."""
         return self.serialize(package)
 
@@ -398,6 +397,9 @@ class UObject:
     payload: ObjectPayload | None = None
     dependencies: list[ReferencePath] = field(default_factory=list)
     export_flags: ExportFlags = ExportFlags.NONE
+    generation_net_object_counts: tuple[int, ...] = field(default=(), kw_only=True)
+    package_guid: UUID = field(default_factory=lambda: UUID(int=0), kw_only=True)
+    package_flags: PackageFlags = field(default=PackageFlags.NONE, kw_only=True)
     source: Path | None = field(default=None, kw_only=True, repr=False)
     source_location: SourceLocation | None = field(default=None, kw_only=True, repr=False)
     source_locations: Mapping[tuple[str | int, ...], SourceLocation] | None = field(
@@ -405,7 +407,7 @@ class UObject:
     )
 
     def serialize(self, package: Package, payload_size: int, payload_offset: int) -> bytes:
-        """Convert to bytes."""
+        """Serialize an export-table record and its originating package metadata."""
         return (
             self.object_class.serialize(package)
             + self.super_object.serialize(package)
@@ -414,15 +416,14 @@ class UObject:
             + self.archetype.serialize(package)
             + struct.pack("<Qii", int(self.flags), payload_size, payload_offset)
             + struct.pack("<I", int(self.export_flags))
-            + struct.pack("<i", 0)  # Generation net-object counts: empty.
-            + UUID(int=0).bytes_le  # No originating package GUID.
-            + struct.pack("<I", int(PackageFlags.NONE))
+            + struct.pack("<i", len(self.generation_net_object_counts))
+            + b"".join(struct.pack("<i", count) for count in self.generation_net_object_counts)
+            + self.package_guid.bytes_le
+            + struct.pack("<I", int(self.package_flags))
         )
 
     def serialize_dependencies(self, package: Package) -> bytes:
-        return struct.pack("<i", len(self.dependencies)) + b"".join(
-            obj.serialize(package) for obj in self.dependencies
-        )
+        return struct.pack("<i", len(self.dependencies)) + b"".join(obj.serialize(package) for obj in self.dependencies)
 
     def reference(self) -> ReferencePath:
         return self.outer + self.name
@@ -436,6 +437,22 @@ class PackageFormat:
     license_version: int
     engine_version: int
     cooker_version: int
+
+
+@dataclass(frozen=True)
+class CompressedChunk:
+    """Map a logical uncompressed package range to its compressed file range."""
+
+    uncompressed_offset: int
+    uncompressed_size: int
+    compressed_offset: int
+    compressed_size: int
+
+    def serialize(self) -> bytes:
+        """Serialize the four signed 32-bit fields in a package chunk record."""
+        return struct.pack(
+            "<iiii", self.uncompressed_offset, self.uncompressed_size, self.compressed_offset, self.compressed_size
+        )
 
 
 @dataclass
@@ -458,13 +475,12 @@ class Package:
     flags: PackageFlags
 
     guid: UUID = field(default_factory=uuid4)
+    net_object_count: int = field(default=0, kw_only=True)
 
     _exports: list[UObject] = field(default_factory=list)
     _imports: list[ExternalReference] = field(default_factory=list)
 
-    _object_map: dict[ReferencePath, UObject | ExternalReference] = field(
-        default_factory=dict, init=False, repr=False
-    )
+    _object_map: dict[ReferencePath, UObject | ExternalReference] = field(default_factory=dict, init=False, repr=False)
     _names: list[Name] | tuple[Name, ...] = field(default_factory=list)
     _name_indices: dict[Name, int] = field(default_factory=dict, init=False, repr=False)
 
@@ -558,8 +574,7 @@ class Package:
         if isinstance(self._names, list):
             self._names = tuple(self._names)
         return b"".join(
-            serialize_fstring(name) + struct.pack("<Q", int(NameEntryFlags.DEFAULT))
-            for name in self._names
+            serialize_fstring(name) + struct.pack("<Q", int(NameEntryFlags.DEFAULT)) for name in self._names
         )
 
     def serialize_imports(self) -> bytes:
@@ -574,11 +589,7 @@ class Package:
 
         for obj in self._exports:
             err_context = (
-                error_context(
-                    source=obj.source,
-                    location=obj.source_location,
-                    source_locations=obj.source_locations,
-                )
+                error_context(source=obj.source, location=obj.source_location, source_locations=obj.source_locations)
                 if obj.source is not None
                 else nullcontext()
             )
@@ -621,16 +632,28 @@ class Package:
     def serialize_dependencies(self) -> bytes:
         return b"".join(obj.serialize_dependencies(self) for obj in self._exports)
 
-    def serialize_header(self, layout: PackageLayout) -> bytes:
+    def serialize_header(
+        self,
+        layout: PackageLayout,
+        *,
+        compression_flags: CompressionFlags = CompressionFlags.NONE,
+        chunks: tuple[CompressedChunk, ...] = (),
+    ) -> bytes:
+        """Serialize the package summary and optional compression chunk table."""
         export_count = len(self._exports)
         import_count = len(self._imports)
         name_count = len(self._names)
+        package_flags = self.flags
+        if chunks:
+            package_flags |= PackageFlags.STORE_COMPRESSED
+        else:
+            package_flags &= ~PackageFlags.STORE_COMPRESSED
 
         return (
             struct.pack("<IHH", PACKAGE_SIGNATURE, self.format.version, self.format.license_version)
             + struct.pack("<i", layout.payload_offset)  # Total header size.
             + serialize_fstring("None")  # Folder name, not package identity.
-            + struct.pack("<I", int(self.flags))
+            + struct.pack("<I", int(package_flags))
             + struct.pack(
                 "<iiiiii",
                 name_count,
@@ -650,22 +673,18 @@ class Package:
             )
             + self.guid.bytes_le
             + struct.pack("<i", 1)  # One generation record.
-            + struct.pack(
-                "<iii",
-                export_count,
-                name_count,
-                0,  # Generation net-object count.
-            )
+            + struct.pack("<iii", export_count, name_count, self.net_object_count)
             + struct.pack("<ii", self.format.engine_version, self.format.cooker_version)
-            + struct.pack("<I", int(CompressionFlags.NONE))
-            + struct.pack("<i", 0)  # No compressed chunks.
+            + struct.pack("<I", int(compression_flags))
+            + struct.pack("<i", len(chunks))
+            + b"".join(chunk.serialize() for chunk in chunks)
             + struct.pack("<I", 0)  # Package source marker.
             + struct.pack("<i", 0)  # No additional packages to cook.
             + struct.pack("<i", 0)  # No texture allocations.
         )
 
-    def serialize(self) -> bytes:
-        """Convert the whole package to bytes."""
+    def serialize(self, *, compress: bool = False) -> bytes:
+        """Serialize the package, optionally compressing its tables and payloads."""
         # All names and objects must already be registered.
         payloads = self.serialize_payloads()
         import_data = self.serialize_imports()
@@ -677,17 +696,29 @@ class Package:
         name_data = self.serialize_names()
         placeholder_layout = PackageLayout(0, 0, 0, 0, 0)
 
-        header_size = len(self.serialize_header(placeholder_layout))
+        table_size = len(name_data) + len(import_data) + export_table_size + len(dependency_data)
+        payload_size = sum(len(payload) for payload in payloads)
 
-        names_offset = header_size
+        chunk_count = 0
+        if compress:
+            chunk_count = int(table_size > 0)
+            chunk_count += (payload_size + COMPRESSION_CHUNK_SIZE - 1) // COMPRESSION_CHUNK_SIZE
+
+        compression_flags = CompressionFlags.LZO if chunk_count else CompressionFlags.NONE
+        placeholder_chunks = tuple(CompressedChunk(0, 0, 0, 0) for _ in range(chunk_count))
+
+        logical_header_size = len(self.serialize_header(placeholder_layout))
+        header_size = len(
+            self.serialize_header(placeholder_layout, compression_flags=compression_flags, chunks=placeholder_chunks)
+        )
+
+        names_offset = logical_header_size
         imports_offset = names_offset + len(name_data)
         exports_offset = imports_offset + len(import_data)
         dependencies_offset = exports_offset + export_table_size
         payload_offset = dependencies_offset + len(dependency_data)
 
-        layout = PackageLayout(
-            names_offset, imports_offset, exports_offset, dependencies_offset, payload_offset
-        )
+        layout = PackageLayout(names_offset, imports_offset, exports_offset, dependencies_offset, payload_offset)
 
         expected_sizes = tuple(len(payload) for payload in payloads)
         expected_counts = (len(self._imports), len(self._exports))
@@ -701,17 +732,47 @@ class Package:
             msg = "Object tables changed after package layout was finalized"
             raise RuntimeError(msg)
 
-        header_data = self.serialize_header(layout)
         export_data = self.serialize_exports(payloads, data_offset=layout.payload_offset)
+        body = name_data + import_data + export_data + dependency_data + b"".join(payloads)
 
-        return (
-            header_data
-            + name_data
-            + import_data
-            + export_data
-            + dependency_data
-            + b"".join(payloads)
+        if not chunk_count:
+            return self.serialize_header(layout) + body
+
+        chunks: list[CompressedChunk] = []
+        compressed_data: list[bytes] = []
+        compressed_offset = header_size
+
+        chunk_ranges: list[tuple[int, int]] = []
+        if table_size:
+            chunk_ranges.append((0, table_size))
+
+        chunk_ranges.extend(
+            (offset, min(offset + COMPRESSION_CHUNK_SIZE, len(body)))
+            for offset in range(table_size, len(body), COMPRESSION_CHUNK_SIZE)
         )
+
+        for start, end in chunk_ranges:
+            data = body[start:end]
+            compressed = compress_chunk(data, signature=PACKAGE_SIGNATURE)
+
+            chunks.append(
+                CompressedChunk(
+                    uncompressed_offset=logical_header_size + start,
+                    uncompressed_size=len(data),
+                    compressed_offset=compressed_offset,
+                    compressed_size=len(compressed),
+                )
+            )
+            compressed_data.append(compressed)
+            compressed_offset += len(compressed)
+
+        header_data = self.serialize_header(layout, compression_flags=compression_flags, chunks=tuple(chunks))
+
+        if len(chunks) != chunk_count or len(header_data) != header_size:
+            msg = "Compression chunk table changed after package layout was finalized"
+            raise RuntimeError(msg)
+
+        return header_data + b"".join(compressed_data)
 
     def ensure_import(
         self, name: FName, outer: ReferencePath, class_package: FName, class_name: FName

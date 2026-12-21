@@ -14,21 +14,13 @@ from willow_package_builder.logging import (
 )
 from willow_package_builder.package_config import collect_visible_packages
 from willow_package_builder.properties.merge import merge_values
-from willow_package_builder.upackage import (
-    CORE_COMPONENT_PATH,
-    DEFAULT_OBJECT_PREFIX,
-    FName,
-    ReferencePath,
-)
+from willow_package_builder.upackage import CORE_COMPONENT_PATH, DEFAULT_OBJECT_PREFIX, FName, ReferencePath
 
 from .build_component import BuildComponent
 from .classes.default_objects import DefaultObjectTemplate
 
 if TYPE_CHECKING:
-    from willow_package_builder.compiler.syntax.declarations import (
-        DefaultObjectDeclaration,
-        VariableDeclaration,
-    )
+    from willow_package_builder.compiler.syntax.declarations import DefaultObjectDeclaration, VariableDeclaration
     from willow_package_builder.properties.values import Value
 
     from .classes.struct_builder import StructBuilder
@@ -78,9 +70,7 @@ class DefaultsBuilder(BuildComponent):
                         templates[template.name] = (component_class, cdo_path + template.name)
                     continue
 
-                component_class = references.resolve_class_path(
-                    template.class_name, package.name, visible
-                )
+                component_class = references.resolve_class_path(template.class_name, package.name, visible)
                 if references.is_subclass(component_class, CORE_COMPONENT_PATH, parents):
                     templates[template.name] = (component_class, cdo_path + template.name)
                 else:
@@ -91,16 +81,10 @@ class DefaultsBuilder(BuildComponent):
     def _default_object_scope(self, class_path: ReferencePath) -> dict[FName, ReferencePath]:
         """Resolve root template names beneath the current class's CDO."""
         declaration = self.context.references.classes[class_path]
-        cdo_path = ReferencePath(
-            FName(f"{DEFAULT_OBJECT_PREFIX}{declaration.name}"), class_path.get_outer()
-        )
-        scope = {
-            name: path for name, (_, path) in self.reference_component_templates(class_path).items()
-        }
+        cdo_path = ReferencePath(FName(f"{DEFAULT_OBJECT_PREFIX}{declaration.name}"), class_path.get_outer())
+        scope = {name: path for name, (_, path) in self.reference_component_templates(class_path).items()}
 
-        for _, ancestor in self.context.references.iter_class_hierarchy(
-            class_path, self.context.parents
-        ):
+        for _, ancestor in self.context.references.iter_class_hierarchy(class_path, self.context.parents):
             for child in ancestor.default_objects:
                 scope[child.name] = cdo_path + child.name
 
@@ -116,9 +100,7 @@ class DefaultsBuilder(BuildComponent):
         config = next(config for config in self.context.packages if config.name == package_name)
         state = replace(self.state, config=config)
         declaration = self.context.references.classes[owner_class]
-        cdo_path = ReferencePath(
-            FName(f"{DEFAULT_OBJECT_PREFIX}{declaration.name}"), owner_class.get_outer()
-        )
+        cdo_path = ReferencePath(FName(f"{DEFAULT_OBJECT_PREFIX}{declaration.name}"), owner_class.get_outer())
 
         return replace(
             self.values,
@@ -169,9 +151,7 @@ class DefaultsBuilder(BuildComponent):
                         member = self.context.references.resolve_struct_variable(
                             path, name, self.context.parents, visible
                         )
-                        field_type = values.resolve_field_type(
-                            member.declaration, member.owner_class
-                        )
+                        field_type = values.resolve_field_type(member.declaration, member.owner_class)
                         self._prepare_field_type(member.declaration, field_type, value)
 
             case TypeCategory.ARRAY:
@@ -197,10 +177,7 @@ class DefaultsBuilder(BuildComponent):
             return
 
         with (
-            error_context(
-                source=self.context.loader.source_path(member.owner_class),
-                location=declaration.location,
-            ),
+            error_context(source=self.context.loader.source_path(member.owner_class), location=declaration.location),
             error_context(label=f"Struct defaults {path}"),
         ):
             self._begin(path)
@@ -215,6 +192,7 @@ class DefaultsBuilder(BuildComponent):
                     resolved = values.resolve_field_type(variable, member.owner_class)
                     self._prepare_type(resolved)
 
+                self.struct.clear_struct_cache()
                 declaration.defaults = {}
 
                 if declaration.parsed_defaults:
@@ -226,6 +204,7 @@ class DefaultsBuilder(BuildComponent):
                 self._completed.add(path)
 
             finally:
+                self.struct.clear_struct_cache()
                 self._active.pop()
 
     def build_class_defaults(self, class_path: ReferencePath) -> None:
@@ -235,9 +214,7 @@ class DefaultsBuilder(BuildComponent):
 
         declaration = self.context.references.classes[path]
         with (
-            error_context(
-                source=self.context.loader.source_path(class_path), location=declaration.location
-            ),
+            error_context(source=self.context.loader.source_path(class_path), location=declaration.location),
             error_context(label=f"Class defaults {class_path}"),
         ):
             self._begin(path)
@@ -271,9 +248,7 @@ class DefaultsBuilder(BuildComponent):
             finally:
                 self._active.pop()
 
-    def _prepare_field_type(
-        self, definition: VariableDeclaration, resolved: ResolvedType, raw_value: object
-    ) -> None:
+    def _prepare_field_type(self, definition: VariableDeclaration, resolved: ResolvedType, raw_value: object) -> None:
         if isinstance(raw_value, ArrayDefaults):
             if raw_value.has_initial:
                 self._prepare_field_type(definition, resolved, raw_value.initial)
@@ -319,9 +294,7 @@ class DefaultsBuilder(BuildComponent):
                         path, supplied_name, self.context.parents, visible
                     )
                 else:
-                    member = self.context.references.resolve_variable(
-                        path, supplied_name, self.context.parents
-                    )
+                    member = self.context.references.resolve_variable(path, supplied_name, self.context.parents)
 
                 resolved = values.resolve_field_type(member.declaration, member.owner_class)
                 self._prepare_field_type(member.declaration, resolved, raw_value)
@@ -347,9 +320,7 @@ class DefaultsBuilder(BuildComponent):
 
         return result
 
-    def prepare_default_objects(
-        self, class_path: ReferencePath
-    ) -> dict[FName, DefaultObjectTemplate]:
+    def prepare_default_objects(self, class_path: ReferencePath) -> dict[FName, DefaultObjectTemplate]:
         """Prepare the types used by an effective default object tree."""
         templates = self.collect_default_object_templates(class_path)
         pending = list(templates.values())
@@ -360,26 +331,27 @@ class DefaultsBuilder(BuildComponent):
             values = self._values_for(template.class_path)
 
             for owner, declaration in template.layers:
-                if owner.get_outer() != class_path.get_outer():
-                    msg = (
-                        f"Inherited default objects from another package are not supported: {owner}"
-                    )
-                    raise NotImplementedError(msg)
+                with (
+                    error_context(source=self.context.loader.source_path(owner), location=declaration.location),
+                    error_context(label=f"Default object {owner}.{declaration.name}"),
+                ):
+                    if owner.get_outer() != class_path.get_outer():
+                        msg = f"Inherited default objects from another package are not supported: {owner}"
+                        raise NotImplementedError(msg)
 
-                for name, raw_value in declaration.properties.items():
-                    member = self.context.references.resolve_variable(
-                        template.class_path, name, self.context.parents
-                    )
-                    resolved = values.resolve_field_type(member.declaration, member.owner_class)
-                    self._prepare_field_type(member.declaration, resolved, raw_value)
+                    for name, raw_value in declaration.properties.items():
+                        with error_context(field=str(name)):
+                            member = self.context.references.resolve_variable(
+                                template.class_path, name, self.context.parents
+                            )
+                            resolved = values.resolve_field_type(member.declaration, member.owner_class)
+                            self._prepare_field_type(member.declaration, resolved, raw_value)
 
             pending.extend(template.children.values())
 
         return templates
 
-    def find_reference_component_fields(
-        self, class_path: ReferencePath
-    ) -> dict[FName, tuple[FName, ReferencePath]]:
+    def find_reference_component_fields(self, class_path: ReferencePath) -> dict[FName, tuple[FName, ReferencePath]]:
         """Find CDO fields that reference component templates declared by this class."""
         references = self.context.references
         parents = self.context.parents
@@ -395,9 +367,7 @@ class DefaultsBuilder(BuildComponent):
             if template.class_name is None:
                 continue
 
-            component_class = references.resolve_class_path(
-                template.class_name, package_name, visible
-            )
+            component_class = references.resolve_class_path(template.class_name, package_name, visible)
             if references.is_subclass(component_class, CORE_COMPONENT_PATH, parents):
                 components[template.name] = component_class
 
@@ -414,14 +384,10 @@ class DefaultsBuilder(BuildComponent):
 
         return fields
 
-    def collect_default_object_templates(
-        self, class_path: ReferencePath
-    ) -> dict[FName, DefaultObjectTemplate]:
+    def collect_default_object_templates(self, class_path: ReferencePath) -> dict[FName, DefaultObjectTemplate]:
         """Collect inherited templates without modifying parsed declarations."""
         result: dict[FName, DefaultObjectTemplate] = {}
-        hierarchy = list(
-            self.context.references.iter_class_hierarchy(class_path, self.context.parents)
-        )
+        hierarchy = list(self.context.references.iter_class_hierarchy(class_path, self.context.parents))
 
         for owner, declaration in reversed(hierarchy):
             self._apply_default_object_declarations(owner, declaration.default_objects, result)
@@ -442,10 +408,7 @@ class DefaultsBuilder(BuildComponent):
 
         for declaration in declarations:
             with (
-                error_context(
-                    source=self.context.loader.source_path(owner_class),
-                    location=declaration.location,
-                ),
+                error_context(source=self.context.loader.source_path(owner_class), location=declaration.location),
                 error_context(label=f"Default object {owner_class}.{declaration.name}"),
             ):
                 name = declaration.name
@@ -481,6 +444,4 @@ class DefaultsBuilder(BuildComponent):
                         raise NotImplementedError(msg)
 
                 template.layers.append((owner_class, declaration))
-                self._apply_default_object_declarations(
-                    owner_class, declaration.children, template.children
-                )
+                self._apply_default_object_declarations(owner_class, declaration.children, template.children)

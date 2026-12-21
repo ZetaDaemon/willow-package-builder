@@ -25,13 +25,7 @@ from willow_package_builder.compiler.syntax.modifiers import (
 )
 from willow_package_builder.compiler.syntax.parser.defaults_parser import DefaultsParser
 from willow_package_builder.compiler.syntax.punctuation import Operator, Punctuation
-from willow_package_builder.logging import (
-    CompilationError,
-    SourceLocation,
-    WarningCode,
-    error_context,
-    warn,
-)
+from willow_package_builder.logging import CompilationError, WarningCode, error_context, warn
 from willow_package_builder.upackage import FName
 
 from .declaration_syntax_parser import DeclarationSyntaxParser
@@ -44,9 +38,7 @@ class DeclarationParser(DeclarationSyntaxParser):
     references: ReferenceDatabase
     package_name: FName
 
-    def __init__(
-        self, tokens: list[Token], references: ReferenceDatabase, package_name: FName
-    ) -> None:
+    def __init__(self, tokens: list[Token], references: ReferenceDatabase, package_name: FName) -> None:
         super().__init__(tokens)
         self.references = references
         self.package_name = package_name
@@ -108,14 +100,7 @@ class DeclarationParser(DeclarationSyntaxParser):
 
             modifiers.append(ClassModifier(modifier_name, arguments))
 
-        return ClassDeclaration(
-            name,
-            parent,
-            is_interface,
-            within,
-            tuple(modifiers),
-            location=SourceLocation(start.line, start.column),
-        )
+        return ClassDeclaration(name, parent, is_interface, within, tuple(modifiers), location=start.location)
 
     def parse_constant_declaration(self) -> ConstantDeclaration:
         start = self.expect(VariableModifier.CONST)
@@ -209,9 +194,7 @@ class DeclarationParser(DeclarationSyntaxParser):
             msg = f"Enum {name} has no non-sentinel members"
             raise self._error(msg, start)
 
-        return EnumDeclaration(
-            name, tuple(members), location=SourceLocation(start.line, start.column)
-        )
+        return EnumDeclaration(name, tuple(members), location=start.location)
 
     def parse_struct_declaration(self) -> StructDeclaration:
         start = self.expect(ScriptKeywords.STRUCT)
@@ -228,9 +211,7 @@ class DeclarationParser(DeclarationSyntaxParser):
         if self.match(ScriptKeywords.EXTENDS):
             parent = self.parse_qualified_name()
 
-        declaration = StructDeclaration(
-            name, parent, tuple(modifiers), location=SourceLocation(start.line, start.column)
-        )
+        declaration = StructDeclaration(name, parent, tuple(modifiers), location=start.location)
 
         opening = self.expect(Punctuation.LEFT_BRACE)
 
@@ -355,7 +336,7 @@ class DeclarationParser(DeclarationSyntaxParser):
                     default_tokens,
                     array_dimension,
                     array_dimension_name,
-                    location=SourceLocation(name_token.line, name_token.column),
+                    location=name_token.location,
                 )
             )
 
@@ -423,7 +404,7 @@ class DeclarationParser(DeclarationSyntaxParser):
             native_index,
             precedence,
             tuple(modifiers),
-            location=SourceLocation(start.line, start.column),
+            location=start.location,
         )
 
         if self.match(Punctuation.SEMICOLON):
@@ -494,13 +475,7 @@ class DeclarationParser(DeclarationSyntaxParser):
         parameters = self.parse_parameters()
 
         return FunctionDeclaration(
-            name,
-            return_type,
-            parameters,
-            category,
-            tuple(modifiers),
-            native_index,
-            location=SourceLocation(start.line, start.column),
+            name, return_type, parameters, category, tuple(modifiers), native_index, location=start.location
         )
 
     def parse_function_declaration(self) -> FunctionDeclaration:
@@ -575,7 +550,7 @@ class DeclarationParser(DeclarationSyntaxParser):
 
             if token == ScriptKeywords.REPLICATION:
                 if not self.reference_only:
-                    with error_context(location=SourceLocation(token.line, token.column)):
+                    with error_context(location=token.location):
                         msg = f"Replication blocks are not implemented in {declaration.name}"
                         raise NotImplementedError(msg)
 
@@ -633,15 +608,11 @@ class DeclarationParser(DeclarationSyntaxParser):
 
         body_tokens = self.parse_braced_tokens()
         closing = self.tokens[self.position - 1]
-        eof = Token(TokenCategory.EOF, "", closing.line, closing.column)
+        eof = Token(TokenCategory.EOF, "", closing.line, closing.column, source=closing.source)
         parser = DeclarationParser([*body_tokens, eof], self.references, self.package_name)
 
         state = StateDeclaration(
-            name=name,
-            parent=parent,
-            modifiers=tuple(modifiers),
-            editable=editable,
-            location=SourceLocation(start.line, start.column),
+            name=name, parent=parent, modifiers=tuple(modifiers), editable=editable, location=start.location
         )
 
         while parser.peek().category is not TokenCategory.EOF:

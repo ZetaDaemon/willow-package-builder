@@ -83,6 +83,7 @@ class VariableModifier(KeywordEnum):
     # Implementation
     NATIVE = "native"
     ATTRIBUTE = "attribute"
+    ATTRIBUTE_MODIFIABLE = "attributemodifiable"
     CONST = "const"
     INIT = "init"
 

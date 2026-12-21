@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "willow-package-builder"
-version = "0.13"
+version = "0.14"
 description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.14"
-dependencies = ["pillow>=13.0.0", "pyyaml>=6.0.3"]
+dependencies = ["lzokay>=2.1.0", "pillow>=13.0.0", "pyyaml>=6.0.3"]
 
 [project.optional-dependencies]
 dev = ["build", "pytest"]
@@ -24,5 +24,33 @@ namespaces = false
 [dependency-groups]
 dev = ["types-pyyaml>=6.0.12.20261030"]
 
-[tool.ty.environment]
-root = ["./src"]
+# Pyrefly
+[tool.pyrefly]
+search-path = ["./src"]
+preset = "strict"
+
+[tool.pyrefly.errors]
+implicit-reexport = "error"
+protected-access = "error"
+
+# Ruff
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = ["G004", "COM812", "CPY001", "D100"]
+
+
+fixable = ["ALL"]
+unfixable = []
+future-annotations = true
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = true
+line-ending = "auto"
+
+[tool.ruff.lint.flake8-type-checking]
+strict = true

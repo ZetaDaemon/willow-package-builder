@@ -1,13 +1,16 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cached_property
-from typing import override
+from typing import TYPE_CHECKING, override
 
 from willow_package_builder.logging import CompilationError, SourceLocation, error_context
 from willow_package_builder.upackage import FName
 
 from .keyword import Keyword
 from .punctuation import Operator, Punctuation
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _lexer_error(location: SourceLocation, message: str) -> CompilationError:
@@ -32,6 +35,12 @@ class Token:
     _text: str
     line: int
     column: int
+    source: Path | None = field(default=None, kw_only=True)
+
+    @property
+    def location(self) -> SourceLocation:
+        """Return the token's position in its original source file."""
+        return SourceLocation(self.line, self.column, source=self.source)
 
     @override
     def __str__(self) -> str:
@@ -79,7 +88,7 @@ class Token:
         """Interpret an identifier as an Unreal name."""
         if self.category is not TokenCategory.IDENTIFIER:
             msg = f"Expected: identifier; received: {self}"
-            raise _lexer_error(SourceLocation(self.line, self.column), msg)
+            raise _lexer_error(self.location, msg)
 
         return FName(self._text)
 
@@ -163,9 +172,7 @@ class Lexer:
     line: int = 1
     column: int = 1
 
-    def __init__(
-        self, source: str, *, source_locations: tuple[SourceLocation, ...] | None = None
-    ) -> None:
+    def __init__(self, source: str, *, source_locations: tuple[SourceLocation, ...] | None = None) -> None:
         if source_locations is not None and len(source_locations) != len(source) + 1:
             msg = "Source locations must include every character and EOF"
             raise ValueError(msg)
@@ -294,7 +301,9 @@ class Lexer:
                 msg = "Expected hexadecimal digits"
                 raise _lexer_error(location, msg)
 
-            return Token(TokenCategory.INTEGER, self.source[start : self.position], line, column)
+            return Token(
+                TokenCategory.INTEGER, self.source[start : self.position], line, column, source=location.source
+            )
 
         while self.peek() and self.peek().isdigit():
             self.advance()
@@ -326,7 +335,7 @@ class Lexer:
                 msg = "Expected exponent digits"
                 raise _lexer_error(location, msg)
 
-        return Token(category, self.source[start : self.position], line, column)
+        return Token(category, self.source[start : self.position], line, column, source=location.source)
 
     def _read_quoted(self) -> Token:
         start = self.position
@@ -358,7 +367,7 @@ class Lexer:
 
                 self.advance()
 
-        return Token(category, self.source[start : self.position], line, column)
+        return Token(category, self.source[start : self.position], line, column, source=location.source)
 
     def next_token(self) -> Token:
         self._skip_trivia()
@@ -370,7 +379,7 @@ class Lexer:
         character = self.peek()
 
         if not character:
-            return Token(TokenCategory.EOF, "", line, column)
+            return Token(TokenCategory.EOF, "", line, column, source=location.source)
 
         if character.isalpha() or character == "_":
             source = self.source
@@ -386,14 +395,14 @@ class Lexer:
             self.position = position
             self.column += position - start
 
-            return Token(TokenCategory.IDENTIFIER, source[start:position], line, column)
+            return Token(TokenCategory.IDENTIFIER, source[start:position], line, column, source=location.source)
 
         if character.isdigit() or (character == "." and self.peek(1).isdigit()):
             return self._read_number()
 
         if character in PUNCTUATION:
             self.advance()
-            return Token(TokenCategory.SYMBOL, character, line, column)
+            return Token(TokenCategory.SYMBOL, character, line, column, source=location.source)
 
         if character in ('"', "'"):
             return self._read_quoted()
@@ -404,7 +413,7 @@ class Lexer:
                 self.position = start + length
                 self.column += length
 
-                return Token(TokenCategory.SYMBOL, operator, line, column)
+                return Token(TokenCategory.SYMBOL, operator, line, column, source=location.source)
 
         msg = f"Unexpected character {character!r}"
         raise _lexer_error(location, msg)

@@ -1,12 +1,13 @@
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from hashlib import sha256
+from pathlib import Path
 
 from willow_package_builder.logging import CompilationError, SourceLocation
 
-if TYPE_CHECKING:
-    from pathlib import Path
+from .source_decoding import decode_source
 
 MAX_MACRO_EXPANSION_DEPTH = 64
+MAX_INCLUDE_DEPTH = 64
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class PreprocessedSource:
 
     text: str
     locations: tuple[SourceLocation, ...]
+    dependencies: tuple[tuple[Path, str], ...]
 
 
 def _read_identifier(text: str, position: int) -> tuple[str, int]:
@@ -48,10 +50,9 @@ def _read_identifier(text: str, position: int) -> tuple[str, int]:
     return text[start:position], position
 
 
-def _source_location(text: str, position: int) -> SourceLocation:
-    return SourceLocation(
-        text.count("\n", 0, position) + 1, position - text.rfind("\n", 0, position)
-    )
+def _source_location(text: str, position: int, *, source: Path) -> SourceLocation:
+    """Locate a character in its original source file."""
+    return SourceLocation(text.count("\n", 0, position) + 1, position - text.rfind("\n", 0, position), source=source)
 
 
 @dataclass
@@ -59,26 +60,38 @@ class Preprocessor:
     """Expand UnrealScript preprocessor directives before tokenization."""
 
     source: Path
+    classes_directory: Path = field(kw_only=True)
 
     _macros: dict[str, MacroDefinition] = field(default_factory=dict, init=False)
+    _include_stack: list[Path] = field(default_factory=list, init=False)
+    _dependencies: dict[Path, str] = field(default_factory=dict, init=False)
 
     def process(self, text: str) -> PreprocessedSource:
-        """Expand macros while preserving original source locations."""
+        """Expand a source file with fresh macros and include tracking."""
         self._macros.clear()
+        self._dependencies.clear()
+        self._include_stack = [self.source.resolve()]
 
+        try:
+            return self._process_source(text)
+        finally:
+            self._include_stack.clear()
+
+    def _process_source(self, text: str) -> PreprocessedSource:
+        """Expand the current file using the shared macro definitions."""
         source_locations: list[SourceLocation] = []
         line = 1
         column = 1
 
         for character in text:
-            source_locations.append(SourceLocation(line, column))
+            source_locations.append(SourceLocation(line, column, source=self.source))
             if character == "\n":
                 line += 1
                 column = 1
             else:
                 column += 1
 
-        eof_location = SourceLocation(line, column)
+        eof_location = SourceLocation(line, column, source=self.source)
 
         pieces: list[str] = []
         locations: list[SourceLocation] = []
@@ -126,38 +139,36 @@ class Preprocessor:
                 definition, end = self._read_definition(text, position)
                 self._macros[definition.name] = definition
 
-                pieces.append(
-                    "".join(item if item in "\r\n" else " " for item in text[position:end])
-                )
+                pieces.append("".join(item if item in "\r\n" else " " for item in text[position:end]))
                 locations.extend(source_locations[position:end])
+                position = end
+                continue
+
+            if name == "include":
+                filename, end = self._read_include(text, position)
+                included = self._process_include(text, position, filename)
+
+                pieces.append(included.text)
+                locations.extend(included.locations[:-1])
+
                 position = end
                 continue
 
             invocation_start = position
             expanded, position = self._expand_invocation(
-                text,
-                position,
-                active=(),
-                depth=0,
-                source_text=text,
-                invocation_start=invocation_start,
+                text, position, active=(), depth=0, source_text=text, invocation_start=invocation_start
             )
             pieces.append(expanded)
             locations.extend([source_locations[invocation_start]] * len(expanded))
 
         locations.append(eof_location)
 
-        return PreprocessedSource(text="".join(pieces), locations=tuple(locations))
+        return PreprocessedSource(
+            text="".join(pieces), locations=tuple(locations), dependencies=tuple(self._dependencies.items())
+        )
 
     def _expand_invocation(
-        self,
-        text: str,
-        start: int,
-        *,
-        active: tuple[str, ...],
-        depth: int,
-        source_text: str,
-        invocation_start: int,
+        self, text: str, start: int, *, active: tuple[str, ...], depth: int, source_text: str, invocation_start: int
     ) -> tuple[str, int]:
         """Expand one invocation and recursively process its replacement."""
         if depth >= MAX_MACRO_EXPANSION_DEPTH:
@@ -167,7 +178,7 @@ class Preprocessor:
         try:
             definition, arguments, end = self._read_invocation(text, start)
         except CompilationError as error:
-            error.location = _source_location(source_text, invocation_start)
+            error.location = _source_location(source_text, invocation_start, source=self.source)
             raise
 
         if definition.name in active:
@@ -179,20 +190,13 @@ class Preprocessor:
         # nested calls such as `IDENTITY(`IDENTITY(Value)).
         expanded_arguments = tuple(
             self._expand_text(
-                argument,
-                active=active,
-                depth=depth + 1,
-                source_text=source_text,
-                invocation_start=invocation_start,
+                argument, active=active, depth=depth + 1, source_text=source_text, invocation_start=invocation_start
             )
             for argument in arguments
         )
 
         replacement = self._substitute_parameters(
-            definition,
-            expanded_arguments,
-            source_text=source_text,
-            invocation_start=invocation_start,
+            definition, expanded_arguments, source_text=source_text, invocation_start=invocation_start
         )
 
         expanded = self._expand_text(
@@ -248,12 +252,7 @@ class Preprocessor:
                 origin_start = position if source_text is None else invocation_start
 
                 expanded, position = self._expand_invocation(
-                    text,
-                    position,
-                    active=active,
-                    depth=depth,
-                    source_text=origin_text,
-                    invocation_start=origin_start,
+                    text, position, active=active, depth=depth, source_text=origin_text, invocation_start=origin_start
                 )
                 pieces.append(expanded)
                 continue
@@ -296,10 +295,7 @@ class Preprocessor:
             if character in (")", "]", "}"):
                 expected = stack[-1]
                 if character != expected:
-                    msg = (
-                        f"Mismatched delimiter in macro arguments: "
-                        f"expected {expected!r}, got {character!r}"
-                    )
+                    msg = f"Mismatched delimiter in macro arguments: expected {expected!r}, got {character!r}"
                     raise self._error(text, position, msg)
 
                 stack.pop()
@@ -322,9 +318,81 @@ class Preprocessor:
         msg = "Unterminated macro argument list"
         raise self._error(text, start, msg)
 
-    def _read_invocation(
-        self, text: str, start: int
-    ) -> tuple[MacroDefinition, tuple[str, ...], int]:
+    def _process_include(self, text: str, start: int, filename: str) -> PreprocessedSource:
+        """Expand an included file while sharing the current macro definitions."""
+
+        path = self._resolve_include(text, start, filename)
+
+        if path in self._include_stack:
+            chain = " -> ".join(str(item) for item in (*self._include_stack, path))
+            msg = f"Recursive include: {chain}"
+            raise self._error(text, start, msg)
+
+        if len(self._include_stack) >= MAX_INCLUDE_DEPTH:
+            msg = "Include nesting limit exceeded"
+            raise self._error(text, start, msg)
+
+        try:
+            data = path.read_bytes()
+        except OSError as error:
+            msg = f"Cannot read include file: {path}\n{error}"
+            raise self._error(text, start, msg) from error
+
+        self._dependencies[path] = sha256(data).hexdigest()
+        included_text = decode_source(data, path)
+        previous_source = self.source
+        self.source = path
+        self._include_stack.append(path)
+
+        try:
+            return self._process_source(included_text)
+        finally:
+            self._include_stack.pop()
+            self.source = previous_source
+
+    def _resolve_include(self, text: str, start: int, filename: str) -> Path:
+        """Resolve an include filename using UnrealScript package paths."""
+        path = Path(filename.replace("\\", "/"))
+
+        path = self.classes_directory / path if len(path.parts) == 1 else self.classes_directory.parent.parent / path
+
+        try:
+            path = path.resolve()
+            if not path.is_file():
+                msg = f"Include file not found: {filename}\nResolved path: {path}"
+                raise self._error(text, start, msg)
+        except OSError as error:
+            msg = f"Cannot resolve include file: {filename}\n{error}"
+            raise self._error(text, start, msg) from error
+
+        return path
+
+    def _read_include(self, text: str, start: int) -> tuple[str, int]:
+        """Read the filename and end position of an include directive."""
+        position = start + len("`include")
+
+        while position < len(text) and text[position] in " \t":
+            position += 1
+
+        if text[position : position + 1] != "(":
+            msg = "Expected '(' after `include"
+            raise self._error(text, start, msg)
+
+        arguments, end = self._read_arguments(text, position)
+
+        if len(arguments) != 1 or not arguments[0]:
+            msg = "Include requires exactly one filename"
+            raise self._error(text, start, msg)
+
+        filename = arguments[0]
+
+        if "\n" in filename or "\r" in filename:
+            msg = "Include filename must be on a single line"
+            raise self._error(text, start, msg)
+
+        return filename, end
+
+    def _read_invocation(self, text: str, start: int) -> tuple[MacroDefinition, tuple[str, ...], int]:
         """Resolve a macro invocation and read its supplied arguments."""
         if text[start : start + 1] != "`":
             msg = "Expected a backtick before a macro reference"
@@ -365,20 +433,13 @@ class Preprocessor:
         return definition, arguments, position
 
     def _substitute_parameters(
-        self,
-        definition: MacroDefinition,
-        arguments: tuple[str, ...],
-        *,
-        source_text: str,
-        invocation_start: int,
+        self, definition: MacroDefinition, arguments: tuple[str, ...], *, source_text: str, invocation_start: int
     ) -> str:
         """Substitute explicit parameter references in a macro body."""
         parameters = definition.parameters or ()
 
         if len(arguments) != len(parameters):
-            msg = (
-                f"Macro {definition.name} expects {len(parameters)} arguments, got {len(arguments)}"
-            )
+            msg = f"Macro {definition.name} expects {len(parameters)} arguments, got {len(arguments)}"
             raise self._error(source_text, invocation_start, msg)
 
         bindings = dict(zip(parameters, arguments, strict=True))
@@ -511,9 +572,7 @@ class Preprocessor:
                 raise error(msg)
 
             parameter_text = definition[position + 1 : closing].strip()
-            names = (
-                [] if not parameter_text else [item.strip() for item in parameter_text.split(",")]
-            )
+            names = [] if not parameter_text else [item.strip() for item in parameter_text.split(",")]
 
             for parameter in names:
                 parsed, end = _read_identifier(parameter, 0)
@@ -536,14 +595,14 @@ class Preprocessor:
                 parameters=parameters,
                 body=body,
                 source=self.source,
-                location=_source_location(text, start),
+                location=_source_location(text, start, source=self.source),
             ),
             next_position,
         )
 
     def _error(self, text: str, position: int, message: str) -> CompilationError:
         return CompilationError(
-            message, location=_source_location(text, position), context=str(self.source)
+            message, location=_source_location(text, position, source=self.source), context=str(self.source)
         )
 
     def _read_quoted(self, text: str, start: int) -> int:

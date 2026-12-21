@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
+from willow_package_builder.compiler.semantics.delegates import delegate_property_name
 from willow_package_builder.compiler.syntax.declarations import (
     MAX_FIXED_ARRAY_DIMENSION,
     ClassDeclaration,
@@ -16,8 +17,15 @@ from willow_package_builder.compiler.syntax.declarations import (
 from willow_package_builder.compiler.syntax.lexer import TokenCategory
 from willow_package_builder.compiler.syntax.modifiers import ParameterModifier
 from willow_package_builder.compiler.syntax.punctuation import Operator
-from willow_package_builder.logging import CompilationError, UnknownPropertyError, error_context
-from willow_package_builder.package_config import PackageConfig, collect_visible_packages
+from willow_package_builder.logging import (
+    CompilationError,
+    UnknownPropertyError,
+    error_context,
+)
+from willow_package_builder.package_config import (
+    PackageConfig,
+    collect_visible_packages,
+)
 from willow_package_builder.upackage import (
     CORE_INTERFACE_PATH,
     CORE_OBJECT_PATH,
@@ -61,8 +69,12 @@ PRIMITIVE_TYPES = {
 }
 BUILTIN_CAST_TYPES = {
     **PRIMITIVE_TYPES,
-    ReferencePath(VECTOR_CLASS_NAME): ResolvedType(TypeCategory.STRUCT, CORE_VECTOR_PATH),
-    ReferencePath(ROTATOR_CLASS_NAME): ResolvedType(TypeCategory.STRUCT, CORE_ROTATOR_PATH),
+    ReferencePath(VECTOR_CLASS_NAME): ResolvedType(
+        TypeCategory.STRUCT, CORE_VECTOR_PATH
+    ),
+    ReferencePath(ROTATOR_CLASS_NAME): ResolvedType(
+        TypeCategory.STRUCT, CORE_ROTATOR_PATH
+    ),
 }
 
 
@@ -92,12 +104,18 @@ def _parent_class_name(
 @dataclass
 class ReferenceDatabase:
     classes: dict[ReferencePath, ClassDeclaration] = field(default_factory=dict)
-    operators: dict[Operator | Keyword, list[OperatorDeclaration]] = field(default_factory=dict)
+    operators: dict[Operator | Keyword, list[OperatorDeclaration]] = field(
+        default_factory=dict
+    )
     intrinsics: dict[ReferencePath, IntrinsicDefinition] = field(
         default_factory=lambda: dict(INTRINSICS)
     )
-    reference_packages: frozenset[FName] = field(default_factory=frozenset, kw_only=True)
-    source_paths: dict[ReferencePath, Path] = field(default_factory=dict, init=False, repr=False)
+    reference_packages: frozenset[FName] = field(
+        default_factory=frozenset, kw_only=True
+    )
+    source_paths: dict[ReferencePath, Path] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     _parent_cache: dict[ReferencePath, ReferencePath | None] | None = field(
         default=None, init=False, repr=False
@@ -113,15 +131,15 @@ class ReferenceDatabase:
     _resolved_types: dict[
         tuple[TypeReference | None, ReferencePath, frozenset[FName]], ResolvedType
     ] = field(default_factory=dict, init=False, repr=False)
-    _resolved_types_parents: Mapping[ReferencePath, ReferencePath | None] | None = field(
-        default=None, init=False, repr=False
+    _resolved_types_parents: Mapping[ReferencePath, ReferencePath | None] | None = (
+        field(default=None, init=False, repr=False)
     )
 
-    _resolved_structs: dict[tuple[ReferencePath, FName], ResolvedMember[StructDeclaration]] = field(
-        default_factory=dict, init=False, repr=False
-    )
-    _resolved_structs_parents: Mapping[ReferencePath, ReferencePath | None] | None = field(
-        default=None, init=False, repr=False
+    _resolved_structs: dict[
+        tuple[ReferencePath, FName], ResolvedMember[StructDeclaration]
+    ] = field(default_factory=dict, init=False, repr=False)
+    _resolved_structs_parents: Mapping[ReferencePath, ReferencePath | None] | None = (
+        field(default=None, init=False, repr=False)
     )
 
     def add_class(self, package_name: FName, declaration: ClassDeclaration) -> None:
@@ -132,7 +150,10 @@ class ReferenceDatabase:
             raise CompilationError(msg)
 
         for operator in declaration.operators:
-            if operator.op_category is OperatorCategory.BINARY and operator.precedence is None:
+            if (
+                operator.op_category is OperatorCategory.BINARY
+                and operator.precedence is None
+            ):
                 msg = f"Binary operator {operator.name!r} in {path} has no precedence"
                 raise CompilationError(msg)
 
@@ -202,7 +223,9 @@ class ReferenceDatabase:
         matches = [
             key
             for package_name in sorted(allowed_packages)
-            if is_available(key := ReferencePath(name.name, ReferencePath(package_name)))
+            if is_available(
+                key := ReferencePath(name.name, ReferencePath(package_name))
+            )
         ]
 
         if not matches:
@@ -230,7 +253,8 @@ class ReferenceDatabase:
 
         configs = {config.name: config for config in packages}
         visibility = {
-            name: collect_visible_packages(config, packages) for name, config in configs.items()
+            name: collect_visible_packages(config, packages)
+            for name, config in configs.items()
         }
         parents: dict[ReferencePath, ReferencePath | None] = {}
 
@@ -247,7 +271,9 @@ class ReferenceDatabase:
                 parents[class_path] = None
                 continue
 
-            with error_context(source=self.source_paths[class_path], location=declaration.location):
+            with error_context(
+                source=self.source_paths[class_path], location=declaration.location
+            ):
                 parent_path, _ = self.resolve_class(
                     parent_name, config.name, visibility[package_key]
                 )
@@ -317,7 +343,9 @@ class ReferenceDatabase:
         return tuple(ordered)
 
     def iter_class_hierarchy(
-        self, class_path: ReferencePath, parents: Mapping[ReferencePath, ReferencePath | None]
+        self,
+        class_path: ReferencePath,
+        parents: Mapping[ReferencePath, ReferencePath | None],
     ) -> Iterator[tuple[ReferencePath, ClassDeclaration]]:
         current: ReferencePath | None = class_path
 
@@ -331,7 +359,9 @@ class ReferenceDatabase:
             if current not in parents:
                 msg = f"Missing parent resolution for {current}"
                 raise CompilationError(
-                    msg, location=declaration.location, context=str(self.source_paths[current])
+                    msg,
+                    location=declaration.location,
+                    context=str(self.source_paths[current]),
                 )
 
             yield current, declaration
@@ -343,11 +373,25 @@ class ReferenceDatabase:
         name: FName,
         parents: Mapping[ReferencePath, ReferencePath | None],
     ) -> ResolvedMember[VariableDeclaration]:
-
         for owner, declaration in self.iter_class_hierarchy(class_path, parents):
             for variable in declaration.variables:
                 if variable.name == name:
                     return ResolvedMember(owner, variable)
+
+            for function in declaration.functions:
+                if (
+                    function.name != name
+                    or function.func_category is not FunctionCategory.DELEGATE
+                ):
+                    continue
+
+                storage_name = delegate_property_name(name)
+                for variable in declaration.variables:
+                    if variable.name == storage_name:
+                        return ResolvedMember(owner, variable)
+
+                msg = f"Delegate {owner + name} has no backing property"
+                raise CompilationError(msg)
 
         msg = f"Unknown variable {name!r} on {class_path}"
         raise UnknownPropertyError(msg)
@@ -383,7 +427,9 @@ class ReferenceDatabase:
         if cached is not None:
             return cached
 
-        resolved = self._resolve_type(type_ref, current_class, visible_packages, parents)
+        resolved = self._resolve_type(
+            type_ref, current_class, visible_packages, parents
+        )
         self._resolved_types[key] = resolved
         return resolved
 
@@ -421,16 +467,16 @@ class ReferenceDatabase:
             function_name = signature.name.name
 
             if owner_name is not None and not owner_name.is_none():
-                owner_path, _ = self.resolve_class(owner_name, current_package, visible_packages)
+                owner_path, _ = self.resolve_class(
+                    owner_name, current_package, visible_packages
+                )
             else:
                 owner_path = current_class
 
             member = self.resolve_function(owner_path, function_name, parents)
 
             if member.declaration.func_category is not FunctionCategory.DELEGATE:
-                msg = (
-                    f"{member.owner_class}.{member.declaration.name} is not a delegate declaration"
-                )
+                msg = f"{member.owner_class}.{member.declaration.name} is not a delegate declaration"
                 raise CompilationError(msg)
 
             path = member.owner_class + member.declaration.name
@@ -456,9 +502,13 @@ class ReferenceDatabase:
                 raise CompilationError(msg)
 
             bound_ref = (
-                type_ref.arguments[0] if type_ref.arguments else TypeReference(CORE_OBJECT_PATH)
+                type_ref.arguments[0]
+                if type_ref.arguments
+                else TypeReference(CORE_OBJECT_PATH)
             )
-            bound = self.resolve_type(bound_ref, current_class, visible_packages, parents)
+            bound = self.resolve_type(
+                bound_ref, current_class, visible_packages, parents
+            )
 
             if bound.category not in (TypeCategory.OBJECT, TypeCategory.INTERFACE):
                 msg = "class requires a class or interface as its bound"
@@ -509,7 +559,9 @@ class ReferenceDatabase:
 
         elif name not in self.classes and name not in self.intrinsics:
             # Examples: Object.Vector or Core.Object.Vector.
-            owner_path, _ = self.resolve_class(owner_name, current_package, visible_packages)
+            owner_path, _ = self.resolve_class(
+                owner_name, current_package, visible_packages
+            )
             member_type = self.find_member_type(owner_path, name.name, parents)
 
             if member_type is None:
@@ -644,7 +696,10 @@ class ReferenceDatabase:
             Operator.LESS_EQUAL,
             Operator.GREATER,
             Operator.GREATER_EQUAL,
-        ) and (actual.category, expected.category) == (TypeCategory.ENUM, TypeCategory.INT):
+        ) and (actual.category, expected.category) == (
+            TypeCategory.ENUM,
+            TypeCategory.INT,
+        ):
             return 1
 
         if (
@@ -677,7 +732,10 @@ class ReferenceDatabase:
             matches: list[tuple[int, OperatorDeclaration]] = []
 
             for operator in declaration.operators:
-                if operator.op_category is not OperatorCategory.BINARY or operator.name != name:
+                if (
+                    operator.op_category is not OperatorCategory.BINARY
+                    or operator.name != name
+                ):
                     continue
 
                 left_type = self.resolve_type(
@@ -709,7 +767,9 @@ class ReferenceDatabase:
 
             if matches:
                 fewest_conversions = min(cost for cost, _ in matches)
-                best = [operator for cost, operator in matches if cost == fewest_conversions]
+                best = [
+                    operator for cost, operator in matches if cost == fewest_conversions
+                ]
 
                 if len(best) > 1:
                     msg = f"Ambiguous overload of {name!r} on {owner} for {left} and {right}"
@@ -720,7 +780,9 @@ class ReferenceDatabase:
         msg = f"No exact overload of {name!r} for {left} and {right}"
         raise CompilationError(msg)
 
-    def lookup_class(self, path: ReferencePath) -> ClassDeclaration | IntrinsicDefinition:
+    def lookup_class(
+        self, path: ReferencePath
+    ) -> ClassDeclaration | IntrinsicDefinition:
 
         intrinsic = self.intrinsics.get(path)
         if intrinsic is not None:
@@ -780,9 +842,7 @@ class ReferenceDatabase:
                 best_cost = min(cost for cost, _ in matches)
                 best = [operator for cost, operator in matches if cost == best_cost]
                 if len(best) > 1:
-                    msg = (
-                        f"Ambiguous {category.value} overload of {name!r} on {owner} for {operand}"
-                    )
+                    msg = f"Ambiguous {category.value} overload of {name!r} on {owner} for {operand}"
                     raise CompilationError(msg)
 
                 return ResolvedMember(owner, best[0])
@@ -821,7 +881,10 @@ class ReferenceDatabase:
                 break
 
             parent = self.resolve_type(
-                TypeReference(declaration.parent), member.owner_class, visible_packages, parents
+                TypeReference(declaration.parent),
+                member.owner_class,
+                visible_packages,
+                parents,
             )
 
             if parent.category is not TypeCategory.STRUCT:
@@ -966,7 +1029,9 @@ class ReferenceDatabase:
 
         candidates = local or visible
         if len(candidates) > 1:
-            paths = ", ".join(str(candidate.declaration_path) for candidate in candidates)
+            paths = ", ".join(
+                str(candidate.declaration_path) for candidate in candidates
+            )
             msg = f"Ambiguous struct or enum {name!r}: {paths}"
             raise CompilationError(msg)
 

@@ -35,6 +35,40 @@ wheels = [
 ]
 
 [[package]]
+name = "lzokay"
+version = "2.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/17/35e21123ed48eecb87a068325f49bc9617ce9f065c9e69325b064208f464/lzokay-2.1.0.tar.gz", hash = "sha256:5796a1f784b00a6b445315c1acbc4ad7a922b0eec07f3d697b4f6c60c5da853b", size = 22579, upload-time = "2025-10-17T22:11:38.39Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/57/29/a3ce478239081f956959422c3f1acc05596f6f0b2fa7ac25d0c5fc128486/lzokay-2.1.0-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:354be3a13de4a4d1b5055d7987ee3abfc2c7771c4bd0bc1cccd5e9bd7eab824e", size = 217069, upload-time = "2025-10-17T22:11:21.971Z" },
+    { url = "https://files.pythonhosted.org/packages/69/c9/90b8b2430761eb503b6fe2e7851b3d4e010ddc038c123292509a7a796104/lzokay-2.1.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:4daf4f9e266257cc33e43aca5419e6baea0edb44371dde064a8423f0332f705a", size = 210066, upload-time = "2025-10-17T22:11:18.675Z" },
+    { url = "https://files.pythonhosted.org/packages/da/62/a329ce5f1c4c0cc64768b42d693b945e9646456f2d6cfa516347646add82/lzokay-2.1.0-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:8797a58ed8b70e7556eab747105abbfae41716824eec7038f2e3a10d99ae276e", size = 210183, upload-time = "2025-10-17T22:11:04.838Z" },
+    { url = "https://files.pythonhosted.org/packages/30/aa/b5bb72ed1e8fe12c460cfb870f700e76f0d8699eb06a7e5ca996f0fc5530/lzokay-2.1.0-cp310-abi3-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:34d0635cd0bb918f27abec86b43dbff03d3f04082c729b3cb2ec481c6bc5551f", size = 205994, upload-time = "2025-10-17T22:11:08.658Z" },
+    { url = "https://files.pythonhosted.org/packages/96/8f/55550a952b6558cf23c382380f56822962d97b60cc0250e6b91321f81692/lzokay-2.1.0-cp310-abi3-manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:5b35f888418fdd7d85ec8ae6e457a1d5f4a3f81782ebb1ebf66d664171425ca8", size = 242753, upload-time = "2025-10-17T22:11:11.875Z" },
+    { url = "https://files.pythonhosted.org/packages/31/3d/4a074523976bf7f56033a04c47fc9319834592e470c8a95c3fac587b8976/lzokay-2.1.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:6aa14b39ea6d80159a25de0f337b85cd59413a1e42c9ba34e18216202099ab8a", size = 220349, upload-time = "2025-10-17T22:11:15.299Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/b3/a62634b53acde4f408c0d3111ec27160ff8887ab1164f9b20aa3e44aed17/lzokay-2.1.0-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:5509589d8f12d4e9efcf5aa90239c701459b122ee2c788533c693c415ea4f55b", size = 209015, upload-time = "2025-10-17T22:11:25.479Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/61/8fda2f1984dbb3ef8d570a373bdbb2be1e5f920186dbf00259f421023e35/lzokay-2.1.0-cp310-abi3-musllinux_1_2_armv7l.whl", hash = "sha256:fa2a5abd954c09db1173f69eda8914c650c085179f5f0684ab3faf64d9f39483", size = 204614, upload-time = "2025-10-17T22:11:28.837Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/82/14f335737afd5c48230a1c7038af8eb60286071670441c9f8af4a8ee1be2/lzokay-2.1.0-cp310-abi3-musllinux_1_2_i686.whl", hash = "sha256:c87c9fa436368853c86204c3155ff76ae68328a627a70c602713d7e6ec9ee846", size = 237573, upload-time = "2025-10-17T22:11:31.809Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/f7/5bcce1e73dda9a6f2b24815a2891ee201f7d946f8ee70939f234592aa368/lzokay-2.1.0-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:ff1619f66f0116b3142063decec955a6578f62518ae9050cd393986f4c14b73d", size = 218935, upload-time = "2025-10-17T22:11:34.965Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/78/4fff6075cbaa1a0ea1f6d45fc08065a890876c80eb5bcf9a5c7fb7ed3648/lzokay-2.1.0-cp310-abi3-win32.whl", hash = "sha256:5577ee05b33bbce28572a44c939ebeba67908cf5fc7f2c45c367130047e5a77b", size = 103628, upload-time = "2025-10-17T22:11:42.255Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/31/ece630fc0567c2c24802434eb6fb3f507e8a8b3bb6c9450aa751ade99a89/lzokay-2.1.0-cp310-abi3-win_amd64.whl", hash = "sha256:928f33f3ff238f9326006a418100a32394847edfb664442e433025f919c4e2f7", size = 107659, upload-time = "2025-10-17T22:11:46.003Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/80/c734f80cb5f8feebcfc493b031ba7ae7dcaef7aa22759682cbca20824444/lzokay-2.1.0-cp310-abi3-win_arm64.whl", hash = "sha256:32ec987a183ee82ea66902162784db2d0f4f184c3e72b8159d7a8f0c333de8b7", size = 106303, upload-time = "2025-10-17T22:11:39.073Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/a2/417d2682323cd4d278a2fc05564b83eef03ce5362e1ab5e6ae55434d0a22/lzokay-2.1.0-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:b489aaee686410909216d7efe175a0f16071741d54b6ace412c48ae3af71a897", size = 215034, upload-time = "2025-10-17T22:11:24.332Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/af/1f3174f95aaa4440603a7f395cfa84ca020646c0d86ebbe9ed74ff2377fb/lzokay-2.1.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:b43714a5b7aedb9a6fa4bb82fd0f8062f5325a4c874940314c9539a7ea72185a", size = 208309, upload-time = "2025-10-17T22:11:21.02Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/a4/cf4d0e0f4c5fe061094d9dfab4c84558a1803bde09886b616eaec5115031/lzokay-2.1.0-cp314-cp314t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:e00ad70bc6f5165a492cb0fd52fd0c581afdb43a46b1ae0f5d1c46a35e809717", size = 209375, upload-time = "2025-10-17T22:11:07.18Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/90/837bae76f0ae2b3b0d2f5ee3c3b03d4edcb251ea525be678896fa5178e27/lzokay-2.1.0-cp314-cp314t-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:07dc52c25e3c22416ce1e587ef5bf72a3a9d7a9c2ca2cc26d7b9af0a6e4aeb6a", size = 205501, upload-time = "2025-10-17T22:11:10.859Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/d9/4568db343e420a648ee55cdb29e3e8fb3e4ff7347b118e663bb42571d69e/lzokay-2.1.0-cp314-cp314t-manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:893e423de89019771d406dad3b5449dd2eee433396b16743a158e980acd7a61f", size = 241442, upload-time = "2025-10-17T22:11:14.086Z" },
+    { url = "https://files.pythonhosted.org/packages/32/d5/888f90f5921a82e020847c940919743a2a134ce42008edea67160d0cd50b/lzokay-2.1.0-cp314-cp314t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:34cf7bab951975e1f23b0fcea03d89eab344245ebcac1f12ebd09a7ee4b1cf74", size = 218979, upload-time = "2025-10-17T22:11:17.605Z" },
+    { url = "https://files.pythonhosted.org/packages/43/f5/4f0994e6ab97461ce757e8f0d1ae6c13fe5e77117b126b0de4432077fad2/lzokay-2.1.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:331d01e017cf966d36593ef04ab181245d8d3b187a68750ee317119f74529b7a", size = 208156, upload-time = "2025-10-17T22:11:27.773Z" },
+    { url = "https://files.pythonhosted.org/packages/12/8b/3fc48ee04414437e5c96e95d22b50663876b1931fc03769c1e6f71848768/lzokay-2.1.0-cp314-cp314t-musllinux_1_2_armv7l.whl", hash = "sha256:e2a53899627bfeadc9c9f4bbe7d846577eda445153819e35d53a25cd21bee32c", size = 204242, upload-time = "2025-10-17T22:11:30.855Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/d2/7f02689dda09f9d1c423c2c1dd27f5f2cd85572103e2f8216386b8f85b26/lzokay-2.1.0-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:6c0e40936411a359fd978a12d93921b12d76bf6fa0d434d30809ff6d890a9522", size = 235922, upload-time = "2025-10-17T22:11:33.958Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/25/50a042ec0314cacb5504e1cdaa44eaaa9a34661ad81302ddc0c0fd15d21c/lzokay-2.1.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:8b9d162680ff3d6f384cfc18edd249eb83cd10d652e4492379b11ad219b9cb8c", size = 217616, upload-time = "2025-10-17T22:11:37.131Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/31/9743784a2223c9e9bc04fc4c10473191a016994227379cc73242cd89c6e7/lzokay-2.1.0-cp314-cp314t-win32.whl", hash = "sha256:fb1809da265cfc0cd1f36b1ee2bd31402ea142ec68a27975de1104d93c2fe197", size = 103249, upload-time = "2025-10-17T22:11:44.861Z" },
+    { url = "https://files.pythonhosted.org/packages/76/d6/f00a777b8e94f9b8bbbaed2d6421b4523a54a290a0c3f7b9547ae1e03a42/lzokay-2.1.0-cp314-cp314t-win_amd64.whl", hash = "sha256:faff98ffc512f8667c4407e1b0f696918d7be257744a4a3d88defe7ffb48d7be", size = 107514, upload-time = "2025-10-17T22:11:47.908Z" },
+    { url = "https://files.pythonhosted.org/packages/89/a7/10195e1fba3f0997f498c72cdd4b61909176e37acbcaef2bd3149aa67ca8/lzokay-2.1.0-cp314-cp314t-win_arm64.whl", hash = "sha256:43540c26a1302a440ae184886adf04956b11e9b1162d562d86e8de881d8748f9", size = 105317, upload-time = "2025-10-17T22:11:40.83Z" },
+]
+
+[[package]]
 name = "packaging"
 version = "26.3"
 source = { registry = "https://pypi.org/simple" }
@@ -173,9 +207,10 @@ wheels = [
 
 [[package]]
 name = "willow-package-builder"
-version = "0.13"
+version = "0.14"
 source = { editable = "." }
 dependencies = [
+    { name = "lzokay" },
     { name = "pillow" },
     { name = "pyyaml" },
 ]
@@ -194,6 +229,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "build", marker = "extra == 'dev'" },
+    { name = "lzokay", specifier = ">=2.1.0" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "pyyaml", specifier = ">=6.0.3" },

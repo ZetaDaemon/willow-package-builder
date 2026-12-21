@@ -23,3 +23,23 @@ itemtype = "types.packagePath"
 optional = true
 default = []
 description = "Package directories to read for class and type declarations. Relative paths resolve from the directory containing package.toml."
+
+[elements.asset_packages]
+type = "array"
+itemtype = "types.packagePath"
+optional = true
+default = []
+description = "Owned logical roots explicitly selected for assignment to the custom asset library. Requires asset_library when nonempty."
+
+[elements.external_packages]
+type = "array"
+itemtype = "types.packagePath"
+optional = true
+default = []
+description = "Logical root package names originating elsewhere. Their exported objects require runtime network registration. Packages originating in dependencies are automatically external."
+
+[elements.asset_library]
+type = "string"
+minlength = 1
+optional = true
+description = "Asset-library name used by Coop Lib for a custom SKU. Required when asset_packages is nonempty."

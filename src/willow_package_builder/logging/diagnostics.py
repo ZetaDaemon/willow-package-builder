@@ -12,8 +12,11 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class SourceLocation:
+    """A source position, optionally identifying its original file."""
+
     line: int
     column: int
+    source: Path | None = dataclass_field(default=None, kw_only=True)
 
     def __str__(self) -> str:
         return f"{self.line}:{self.column}"
@@ -33,9 +36,7 @@ class ErrorContextFrame:
     )
 
 
-_error_context_stack: ContextVar[tuple[ErrorContextFrame, ...]] = ContextVar(
-    "error_context_stack", default=()
-)
+_error_context_stack: ContextVar[tuple[ErrorContextFrame, ...]] = ContextVar("error_context_stack", default=())
 
 
 class WarningCode(StrEnum):
@@ -72,9 +73,13 @@ def _format_context_frames(frames: tuple[ErrorContextFrame, ...]) -> list[str]:
             property_path = ""
 
     for frame in frames:
-        if frame.source is not None and frame.source != source:
+        frame_source = frame.source
+        if frame.location is not None and frame.location.source is not None:
+            frame_source = frame.location.source
+
+        if frame_source is not None and frame_source != source:
             flush_property_path()
-            source = frame.source
+            source = frame_source
             source_line = len(lines)
             lines.append(str(source))
 

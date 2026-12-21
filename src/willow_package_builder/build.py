@@ -16,27 +16,29 @@ from .logging import Logger, WarningAction, WarningCode, error_context, info
 from .package_config import collect_build_packages, load_package_graph
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 __all__ = ["build_package"]
 
 
-def prepare_build(target_directory: Path, reference_paths: tuple[Path, ...] = ()) -> BuildContext:
-    target_directory = target_directory.resolve()
+def prepare_build(target_directories: tuple[Path, ...], reference_paths: tuple[Path, ...] = ()) -> BuildContext:
+    """Prepare shared declarations and dependencies for all requested targets."""
+    target_directories = tuple(directory.resolve() for directory in target_directories)
 
-    packages = load_package_graph(target_directory, reference_paths)
-    build_packages = collect_build_packages(target_directory, packages)
+    packages = load_package_graph(target_directories, reference_paths)
+    build_packages: set[Path] = set()
+
+    for directory in target_directories:
+        build_packages.update(collect_build_packages(directory, packages))
+
     references = ReferenceDatabase(
-        reference_packages=frozenset(
-            config.name for config in packages if config.directory not in build_packages
-        )
+        reference_packages=frozenset(config.name for config in packages if config.directory not in build_packages)
     )
     loader = ClassLoader(packages, references)
 
     loader.load_declarations()
 
     context = BuildContext(packages, build_packages, references, loader)
-
     context.refresh_class_hierarchy()
     info(f"Resolved hierarchy for {len(context.class_order)} classes")
 
@@ -46,29 +48,38 @@ def prepare_build(target_directory: Path, reference_paths: tuple[Path, ...] = ()
 
 
 def build_package(
-    target_directory: str | Path,
+    target_directory: str | Path | Sequence[str | Path],
     output_directory: str | Path | None = None,
     warning_actions: Mapping[WarningCode, WarningAction] | None = None,
     reference_paths: tuple[Path, ...] = (),
     *,
     settings: BuildSettings | None = None,
 ) -> tuple[Path, ...]:
-    """Build the target package and its required packages."""
+    """Build one or more target packages and their shared requirements.
+
+    Build each package once. Without an explicit output directory, write all
+    outputs beside the first target directory.
+    """
     if settings is None:
         settings = BuildSettings()
 
-    target_directory = Path(target_directory).resolve()
-    output_directory = (
-        target_directory.parent if output_directory is None else Path(output_directory).resolve()
-    )
+    targets = (target_directory,) if isinstance(target_directory, (str, Path)) else target_directory
+    target_directories = tuple(dict.fromkeys(Path(directory).resolve() for directory in targets))
+
+    if not target_directories:
+        msg = "At least one target package directory is required"
+        raise ValueError(msg)
+
+    target_parent = target_directories[0].parent
+    output_directory = target_parent if output_directory is None else Path(output_directory).resolve()
 
     logger = Logger(
-        target_directory.parent / "willow-package-builder.log",
+        target_parent / "willow-package-builder.log",
         warning_actions={} if warning_actions is None else dict(warning_actions),
     )
 
     with select_build_settings(settings), logger.catch_errors_and_warnings():
-        context = prepare_build(target_directory, reference_paths)
+        context = prepare_build(target_directories, reference_paths)
         configure_class_handlers(context.packages)
         fingerprints = package_build_fingerprints(
             context.packages,
@@ -76,15 +87,13 @@ def build_package(
             builder_identity=json.dumps(
                 {
                     "code": builder_code_fingerprint(),
-                    "warnings": {
-                        code.value: action.value for code, action in (warning_actions or {}).items()
-                    },
-                    "allow_unknown_internal_references": (
-                        get_build_settings().allow_unknown_internal_references
-                    ),
+                    "warnings": {code.value: action.value for code, action in (warning_actions or {}).items()},
+                    "allow_unknown_internal_references": (get_build_settings().allow_unknown_internal_references),
+                    "compress": get_build_settings().compress,
                 },
                 sort_keys=True,
             ),
+            include_dependencies=context.loader.include_dependencies,
         )
         outputs: list[Path] = []
 
@@ -94,12 +103,18 @@ def build_package(
 
             output_path = config.output_path(output_directory)
             manifest_path = output_path.with_suffix(".manifest.json")
+            size_path = output_path.with_suffix(".upk.uncompressed_size")
             output_key = sha256(str(output_path).encode("utf-8")).hexdigest()
             stamp_path = config.directory / ".willow-cache" / "builds" / f"{output_key}.fingerprint"
             inventory_path = stamp_path.with_suffix(".objects.json")
             fingerprint = fingerprints[config.directory]
 
-            if not get_build_settings().force and output_path.is_file() and manifest_path.is_file():
+            if (
+                not get_build_settings().force
+                and output_path.is_file()
+                and manifest_path.is_file()
+                and not size_path.exists()
+            ):
                 try:
                     previous_fingerprint = stamp_path.read_text(encoding="utf-8").strip()
                 except OSError, UnicodeError:
@@ -119,18 +134,20 @@ def build_package(
                 package = builder.build()
                 inventory = builder.object_inventory()
                 context.validate_object_inventory(config.directory, inventory)
-                data = package.serialize()
+
+                data = package.serialize(compress=get_build_settings().compress)
 
             output_path.parent.mkdir(parents=True, exist_ok=True)
             stamp_path.unlink(missing_ok=True)
             output_path.write_bytes(data)
 
+            size_path.unlink(missing_ok=True)
+
             outputs.append(output_path)
             info(f"Wrote {config.name} to {output_path}")
 
             manifest_path.write_text(
-                json.dumps(builder.manifest(), indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
+                json.dumps(builder.manifest(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
             )
             stamp_path.parent.mkdir(parents=True, exist_ok=True)
             write_object_inventory(inventory_path, fingerprint, inventory)

@@ -70,6 +70,7 @@ PROPERTY_CLASS_PATHS: dict[TypeCategory, ReferencePath] = {
         TypeCategory.STRUCT: "Core.StructProperty",
         TypeCategory.ENUM: "Core.ByteProperty",
         TypeCategory.INTERFACE: "Core.InterfaceProperty",
+        TypeCategory.DELEGATE: "Core.DelegateProperty",
     }.items()
 }
 

@@ -2,13 +2,19 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from willow_package_builder.builder.build_component import BuildComponent
-from willow_package_builder.compiler.semantics.intrinsics import ATTRIBUTE_PROPERTY_CLASS_PATHS
+from willow_package_builder.compiler.semantics.delegates import is_delegate_storage
+from willow_package_builder.compiler.semantics.intrinsics import (
+    ATTRIBUTE_PROPERTY_CLASS_PATHS,
+)
 from willow_package_builder.compiler.semantics.reference_database import ARRAY_TYPE
 from willow_package_builder.compiler.semantics.types import TypeCategory
-from willow_package_builder.compiler.syntax.declarations import TypeReference, VariableDeclaration
+from willow_package_builder.compiler.syntax.declarations import (
+    TypeReference,
+    VariableDeclaration,
+)
 from willow_package_builder.compiler.syntax.lexer import TokenCategory
 from willow_package_builder.compiler.syntax.modifiers import VariableModifier
-from willow_package_builder.logging import CompilationError, SourceLocation
+from willow_package_builder.logging import CompilationError
 from willow_package_builder.package_config import collect_visible_packages
 from willow_package_builder.payloads.class_payload import UClassPayload
 from willow_package_builder.payloads.property_payloads import (
@@ -18,6 +24,7 @@ from willow_package_builder.payloads.property_payloads import (
     UByteAttributePropertyPayload,
     UBytePropertyPayload,
     UClassPropertyPayload,
+    UDelegatePropertyPayload,
     UFloatPropertyPayload,
     UInterfacePropertyPayload,
     UIntPropertyPayload,
@@ -65,7 +72,9 @@ VARIABLE_MODIFIER_FLAGS: dict[VariableModifier, PropertyFlags] = {
     VariableModifier.SERIALIZE_TEXT: PropertyFlags.SERIALIZE_TEXT,
     VariableModifier.NO_CLEAR: PropertyFlags.NO_CLEAR,
     VariableModifier.EXPORT: PropertyFlags.EXPORT_OBJECT,
-    VariableModifier.INSTANCED: (PropertyFlags.EDIT_INLINE | PropertyFlags.EXPORT_OBJECT),
+    VariableModifier.INSTANCED: (
+        PropertyFlags.EDIT_INLINE | PropertyFlags.EXPORT_OBJECT
+    ),
     VariableModifier.INPUT: PropertyFlags.INPUT,
     VariableModifier.EDIT_FIXED_SIZE: PropertyFlags.EDIT_FIXED_SIZE,
     VariableModifier.NO_IMPORT: PropertyFlags.NO_IMPORT,
@@ -77,6 +86,7 @@ VARIABLE_MODIFIER_FLAGS: dict[VariableModifier, PropertyFlags] = {
     VariableModifier.GLOBAL_CONFIG: PropertyFlags.CONFIG | PropertyFlags.GLOBAL_CONFIG,
     VariableModifier.LOCALIZED: PropertyFlags.LOCALIZED,
     VariableModifier.ATTRIBUTE: PropertyFlags.ATTRIBUTE_VALUE | PropertyFlags.TRANSIENT,
+    VariableModifier.ATTRIBUTE_MODIFIABLE: PropertyFlags.ATTRIBUTE_MODIFIABLE,
     VariableModifier.DEPRECATED: PropertyFlags.DEPRECATED,
     VariableModifier.EDITOR_ONLY: PropertyFlags.EDITOR_ONLY,
 }
@@ -137,11 +147,17 @@ class PropertyBuilder(BuildComponent):
 
         for owner, declaration in hierarchy:
             package_name = owner.get_outer().name
-            config = next(config for config in self.context.packages if config.name == package_name)
+            config = next(
+                config
+                for config in self.context.packages
+                if config.name == package_name
+            )
             visible = collect_visible_packages(config, self.context.packages)
 
             for variable in declaration.variables:
-                if self.type_has_instanced_objects(variable.type_ref, owner, variable.modifiers):
+                if self.type_has_instanced_objects(
+                    variable.type_ref, owner, variable.modifiers
+                ):
                     return True
 
                 resolved = self.context.references.resolve_type(
@@ -170,20 +186,37 @@ class PropertyBuilder(BuildComponent):
     def create_property(
         self,
         owner: UObject,
-        name: FName,
-        type_ref: TypeReference,
+        declaration: VariableDeclaration,
         class_path: ReferencePath,
-        flags: PropertyFlags,
-        array_dimension: int = 1,
-        *,
-        source_location: SourceLocation | None = None,
+        flags: PropertyFlags = PropertyFlags.NONE,
     ) -> UObject:
+        name = declaration.name
         path = owner.reference() + name
+        type_ref = declaration.type_ref
+        array_dimension = declaration.array_dimension
+
+        if VariableModifier.ATTRIBUTE_MODIFIABLE in type_ref.modifiers:
+            msg = f"attributemodifiable must be on a class field: {path}"
+            raise CompilationError(msg)
+
+        if VariableModifier.ATTRIBUTE_MODIFIABLE in declaration.modifiers:
+            if not isinstance(owner.payload, UClassPayload):
+                msg = f"attributemodifiable must be on a class field: {path}"
+                raise CompilationError(msg)
+
+            if VariableModifier.ATTRIBUTE in declaration.modifiers:
+                msg = f"Specify either attribute or attributemodifiable on {path}"
+                raise CompilationError(msg)
 
         if VariableModifier.ATTRIBUTE in type_ref.modifiers:
             msg = f"Attribute modifier must be on a class field: {path}"
             raise CompilationError(msg)
 
+        attribute_property = (
+            VariableModifier.ATTRIBUTE in declaration.modifiers
+            or bool(flags & PropertyFlags.ATTRIBUTE_BASE_VALUE)
+        )
+        flags |= variable_modifier_flags(declaration.modifiers, path)
         flags |= variable_modifier_flags(type_ref.modifiers, path)
         resolved = self.context.references.resolve_type(
             type_ref,
@@ -191,6 +224,12 @@ class PropertyBuilder(BuildComponent):
             collect_visible_packages(self.config, self.context.packages),
             self.context.parents,
         )
+
+        if VariableModifier.ATTRIBUTE_MODIFIABLE in declaration.modifiers and (
+            resolved.category is not TypeCategory.FLOAT or array_dimension != 1
+        ):
+            msg = f"attributemodifiable currently requires a scalar float: {path}"
+            raise CompilationError(msg)
 
         payload: UPropertyPayload
 
@@ -204,7 +243,9 @@ class PropertyBuilder(BuildComponent):
                     raise ValueError(msg)
 
                 payload = UObjectPropertyPayload(
-                    property_class=self.references.class_object_reference(resolved.declaration_path)
+                    property_class=self.references.class_object_reference(
+                        resolved.declaration_path
+                    )
                 )
 
             case TypeCategory.INTERFACE:
@@ -242,8 +283,12 @@ class PropertyBuilder(BuildComponent):
                     raise ValueError(msg)
 
                 payload = UClassPropertyPayload(
-                    property_class=self.references.class_object_reference(CORE_CLASS_PATH),
-                    meta_class=self.references.class_object_reference(bound.declaration_path),
+                    property_class=self.references.class_object_reference(
+                        CORE_CLASS_PATH
+                    ),
+                    meta_class=self.references.class_object_reference(
+                        bound.declaration_path
+                    ),
                 )
 
             case TypeCategory.ARRAY:
@@ -271,6 +316,22 @@ class PropertyBuilder(BuildComponent):
                 if self.struct_needs_ctor_link(resolved.declaration_path):
                     flags |= PropertyFlags.NEED_CTOR_LINK
 
+            case TypeCategory.DELEGATE:
+                signature = resolved.declaration_path
+                if signature is None:
+                    msg = "Resolved delegate type has no signature path"
+                    raise ValueError(msg)
+
+                function = self.references.function_reference(signature)
+                declared_storage = isinstance(
+                    owner.payload, UClassPayload
+                ) and is_delegate_storage(name, class_path, signature)
+
+                payload = UDelegatePropertyPayload(
+                    function=function,
+                    source_delegate=(ReferencePath() if declared_storage else function),
+                )
+
             case _:
                 msg = f"Property {owner.reference()}.{name} requires unsupported type {resolved}"
                 raise NotImplementedError(msg)
@@ -283,7 +344,7 @@ class PropertyBuilder(BuildComponent):
         ):
             flags |= PropertyFlags.NEED_CTOR_LINK
 
-        if flags & (PropertyFlags.ATTRIBUTE_VALUE | PropertyFlags.ATTRIBUTE_BASE_VALUE):
+        if attribute_property:
             property_class_path = ATTRIBUTE_PROPERTY_CLASS_PATHS.get(resolved.category)
             if property_class_path is None or array_dimension != 1:
                 msg = f"Attribute property {path} currently requires a scalar byte, int, or float"
@@ -309,14 +370,23 @@ class PropertyBuilder(BuildComponent):
             payload=payload,
             source=owner.source,
             source_location=(
-                source_location if source_location is not None else owner.source_location
+                declaration.location
+                if declaration.location is not None
+                else owner.source_location
             ),
         )
 
         self.package.add_export(obj)
         if isinstance(payload, UArrayPropertyPayload):
             inner = self.create_property(
-                obj, name, type_ref.arguments[0], class_path, flags & ARRAY_INNER_FLAGS
+                obj,
+                VariableDeclaration(
+                    name=name,
+                    type_ref=type_ref.arguments[0],
+                    location=declaration.location,
+                ),
+                class_path,
+                flags & ARRAY_INNER_FLAGS,
             )
             payload.inner = inner.reference()
         return obj
@@ -329,7 +399,7 @@ class PropertyBuilder(BuildComponent):
         next_field: ReferencePath,
     ) -> UObject:
         path = owner.reference() + declaration.name
-        flags = variable_modifier_flags(declaration.modifiers, path)
+        flags = PropertyFlags.NONE
 
         if VariableModifier.ATTRIBUTE in declaration.modifiers and not isinstance(
             owner.payload, UClassPayload
@@ -344,21 +414,16 @@ class PropertyBuilder(BuildComponent):
             flags |= PropertyFlags.EDIT
 
             if tokens:
-                if len(tokens) != 1 or tokens[0].category is not TokenCategory.IDENTIFIER:
+                if (
+                    len(tokens) != 1
+                    or tokens[0].category is not TokenCategory.IDENTIFIER
+                ):
                     msg = f"Unsupported category syntax on {path}"
                     raise CompilationError(msg)
 
                 category = tokens[0].fname
 
-        obj = self.create_property(
-            owner,
-            declaration.name,
-            declaration.type_ref,
-            class_path,
-            flags,
-            declaration.array_dimension,
-            source_location=declaration.location,
-        )
+        obj = self.create_property(owner, declaration, class_path, flags)
         if VariableModifier.PRIVATE in declaration.modifiers:
             obj.flags &= ~ObjectFlags.PUBLIC
 
@@ -374,7 +439,9 @@ class PropertyBuilder(BuildComponent):
         obj.payload.array_enum = self.array_enum_reference(declaration, class_path)
 
         if isinstance(obj.payload, UNumericAttributePropertyPayload):
-            self._link_attribute_fields(owner, declaration, class_path, obj, obj.payload)
+            self._link_attribute_fields(
+                owner, declaration, class_path, obj, obj.payload
+            )
 
         return obj
 
@@ -389,24 +456,30 @@ class PropertyBuilder(BuildComponent):
         """Create the base value and modifier stack and link all three fields."""
         base = self.create_property(
             owner,
-            FName(f"{declaration.name}{ATTRIBUTE_BASE_VALUE_SUFFIX}"),
-            declaration.type_ref,
+            VariableDeclaration(
+                name=FName(f"{declaration.name}{ATTRIBUTE_BASE_VALUE_SUFFIX}"),
+                type_ref=declaration.type_ref,
+                location=declaration.location,
+            ),
             class_path,
             PropertyFlags.CONST | PropertyFlags.ATTRIBUTE_BASE_VALUE,
         )
         stack = self.create_property(
             owner,
-            FName(f"{declaration.name}{ATTRIBUTE_MODIFIER_STACK_SUFFIX}"),
-            ATTRIBUTE_MODIFIER_STACK_TYPE,
+            VariableDeclaration(
+                name=FName(f"{declaration.name}{ATTRIBUTE_MODIFIER_STACK_SUFFIX}"),
+                type_ref=ATTRIBUTE_MODIFIER_STACK_TYPE,
+                location=declaration.location,
+            ),
             class_path,
             PropertyFlags.CONST | PropertyFlags.TRANSIENT,
         )
         base_payload = base.payload
         stack_payload = stack.payload
 
-        if not isinstance(base_payload, UNumericAttributePropertyPayload) or not isinstance(
-            stack_payload, UArrayPropertyPayload
-        ):
+        if not isinstance(
+            base_payload, UNumericAttributePropertyPayload
+        ) or not isinstance(stack_payload, UArrayPropertyPayload):
             msg = f"Invalid attribute companion payloads for {effective.reference()}"
             raise TypeError(msg)
 
@@ -464,7 +537,9 @@ class PropertyBuilder(BuildComponent):
         """Check whether a property type contains instanced object references."""
         modifiers = (*modifiers, *type_ref.modifiers)
         package_name = owner_class.get_outer().name
-        config = next(config for config in self.context.packages if config.name == package_name)
+        config = next(
+            config for config in self.context.packages if config.name == package_name
+        )
         visible = collect_visible_packages(config, self.context.packages)
         resolved = self.context.references.resolve_type(
             type_ref, owner_class, visible, self.context.parents

@@ -148,7 +148,6 @@ class PackageReferences(BuildComponent):
         package_name = member.owner_class.outer.name
 
         if package_name == self.config.name:
-            reference = outer + member.declaration.name
-            return self.package.lookup_object_by_path(reference).reference()
+            return outer + member.declaration.name
 
         return self.ensure_import(member.declaration.name, outer, *CORE_FUNCTION_PATH.full_split())

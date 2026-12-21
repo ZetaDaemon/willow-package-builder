@@ -16,12 +16,7 @@ from willow_package_builder.compiler.syntax.punctuation import Punctuation
 from willow_package_builder.games import get_game
 from willow_package_builder.logging import CompilationError, SourceLocation, error_context, info
 from willow_package_builder.package_config import collect_visible_packages
-from willow_package_builder.payloads.class_payload import (
-    ClassFlags,
-    StateFlags,
-    UClassPayload,
-    UScriptStatePayload,
-)
+from willow_package_builder.payloads.class_payload import ClassFlags, StateFlags, UClassPayload, UScriptStatePayload
 from willow_package_builder.upackage import (
     CORE_INTERFACE_PATH,
     CORE_STATE_PATH,
@@ -37,10 +32,7 @@ from .exports import ClassExport
 if TYPE_CHECKING:
     from willow_package_builder.builder.objects.object_builder import ObjectBuilder
     from willow_package_builder.builder.references import PackageReferences
-    from willow_package_builder.compiler.syntax.declarations import (
-        ClassModifier,
-        FunctionDeclaration,
-    )
+    from willow_package_builder.compiler.syntax.declarations import ClassModifier, FunctionDeclaration
 
     from .property_builder import PropertyBuilder
 
@@ -86,10 +78,7 @@ CLASS_MODIFIER_CLEAR_FLAGS: dict[ClassModifierName, ClassFlags] = {
 }
 
 INHERITED_CLASS_MODIFIER_FLAGS = (
-    ClassFlags.TRANSIENT
-    | ClassFlags.EDIT_INLINE_NEW
-    | ClassFlags.PLACEABLE
-    | ClassFlags.COLLAPSE_CATEGORIES
+    ClassFlags.TRANSIENT | ClassFlags.EDIT_INLINE_NEW | ClassFlags.PLACEABLE | ClassFlags.COLLAPSE_CATEGORIES
 )
 
 
@@ -126,9 +115,7 @@ class ClassBuilder(BuildComponent):
             self.classes[class_path] = ClassExport(declaration, class_object, default_object)
 
     def resolve_within_class(self, class_path: ReferencePath) -> ReferencePath:
-        return self.context.references.resolve_within_class(
-            class_path, self.context.parents, self.context.packages
-        )
+        return self.context.references.resolve_within_class(class_path, self.context.parents, self.context.packages)
 
     @staticmethod
     def _read_modifier_names(modifier: ClassModifier, class_path: ReferencePath) -> list[FName]:
@@ -154,19 +141,13 @@ class ClassBuilder(BuildComponent):
         """Return the nearest explicit config name in the class hierarchy."""
         inherit_owner: ReferencePath | None = None
 
-        for owner, declaration in self.context.references.iter_class_hierarchy(
-            class_path, self.context.parents
-        ):
+        for owner, declaration in self.context.references.iter_class_hierarchy(class_path, self.context.parents):
             for modifier in declaration.modifiers:
                 if modifier.name is not ClassModifierName.CONFIG:
                     continue
 
                 arguments = modifier.arguments
-                if (
-                    arguments is None
-                    or len(arguments) != 1
-                    or arguments[0].category is not TokenCategory.IDENTIFIER
-                ):
+                if arguments is None or len(arguments) != 1 or arguments[0].category is not TokenCategory.IDENTIFIER:
                     msg = f"Expected one config name in config(...) on {owner}"
                     raise CompilationError(msg)
 
@@ -185,9 +166,7 @@ class ClassBuilder(BuildComponent):
 
     def _resolve_inherited_modifier_flags(self, class_path: ReferencePath) -> ClassFlags:
         """Apply inherited class flags and explicit overrides in hierarchy order."""
-        hierarchy = list(
-            self.context.references.iter_class_hierarchy(class_path, self.context.parents)
-        )
+        hierarchy = list(self.context.references.iter_class_hierarchy(class_path, self.context.parents))
         flags = ClassFlags.NONE
 
         for _, declaration in reversed(hierarchy):
@@ -199,9 +178,7 @@ class ClassBuilder(BuildComponent):
 
         return flags
 
-    def _interface_method_signature(
-        self, owner: ReferencePath, function: FunctionDeclaration
-    ) -> tuple[object, ...]:
+    def _interface_method_signature(self, owner: ReferencePath, function: FunctionDeclaration) -> tuple[object, ...]:
         package_name = owner.get_outer().name
         config = next(config for config in self.context.packages if config.name == package_name)
         visible = collect_visible_packages(config, self.context.packages)
@@ -219,9 +196,7 @@ class ClassBuilder(BuildComponent):
         )
         return return_type, parameters
 
-    def _validate_interface_methods(
-        self, class_path: ReferencePath, interface: ReferencePath
-    ) -> None:
+    def _validate_interface_methods(self, class_path: ReferencePath, interface: ReferencePath) -> None:
         references = self.context.references
         parents = self.context.parents
 
@@ -237,20 +212,12 @@ class ClassBuilder(BuildComponent):
                     raise CompilationError(msg) from exc
 
                 actual = member.declaration
-                if (
-                    FunctionModifier.NATIVE in required.modifiers
-                    and FunctionModifier.NATIVE not in actual.modifiers
-                ):
-                    msg = (
-                        f"{class_path}.{actual.name} must be native"
-                        f" to implement {owner}.{required.name}"
-                    )
+                if FunctionModifier.NATIVE in required.modifiers and FunctionModifier.NATIVE not in actual.modifiers:
+                    msg = f"{class_path}.{actual.name} must be native to implement {owner}.{required.name}"
                     raise CompilationError(msg)
-                if (
-                    actual.func_category != required.func_category
-                    or self._interface_method_signature(member.owner_class, actual)
-                    != self._interface_method_signature(owner, required)
-                ):
+                if actual.func_category != required.func_category or self._interface_method_signature(
+                    member.owner_class, actual
+                ) != self._interface_method_signature(owner, required):
                     msg = f"{class_path}.{actual.name} must match {owner}.{required.name}"
                     raise CompilationError(msg)
 
@@ -281,20 +248,16 @@ class ClassBuilder(BuildComponent):
                     raise CompilationError(msg)
 
                 last = arguments[-1]
-                eof = Token(TokenCategory.EOF, "", last.line, last.column + len(last))
+                eof = Token(TokenCategory.EOF, "", last.line, last.column + len(last), source=last.source)
                 parser = TokenParser([*arguments, eof])
 
                 while True:
                     name_token = parser.peek()
-                    with error_context(location=SourceLocation(name_token.line, name_token.column)):
+                    with error_context(location=name_token.location):
                         name = parser.parse_qualified_name()
-                        path, _declaration = self.context.references.resolve_class(
-                            name, package_name, visible
-                        )
+                        path, _declaration = self.context.references.resolve_class(name, package_name, visible)
 
-                        if not self.context.references.is_subclass(
-                            path, CORE_INTERFACE_PATH, self.context.parents
-                        ):
+                        if not self.context.references.is_subclass(path, CORE_INTERFACE_PATH, self.context.parents):
                             msg = f"{path} is not an interface"
                             raise CompilationError(msg)
 
@@ -314,9 +277,7 @@ class ClassBuilder(BuildComponent):
         return interfaces
 
     def _apply_editor_modifiers(self, class_path: ReferencePath, payload: UClassPayload) -> None:
-        hierarchy = list(
-            self.context.references.iter_class_hierarchy(class_path, self.context.parents)
-        )
+        hierarchy = list(self.context.references.iter_class_hierarchy(class_path, self.context.parents))
 
         for owner, declaration in reversed(hierarchy):
             for modifier in declaration.modifiers:
@@ -349,9 +310,7 @@ class ClassBuilder(BuildComponent):
                             payload.hide_categories.append(category)
 
                         case ClassModifierName.SHOW_CATEGORIES:
-                            payload.hide_categories[:] = [
-                                item for item in payload.hide_categories if item != category
-                            ]
+                            payload.hide_categories[:] = [item for item in payload.hide_categories if item != category]
 
                         case ClassModifierName.AUTO_EXPAND_CATEGORIES:
                             if category in payload.auto_collapse_categories:
@@ -396,8 +355,7 @@ class ClassBuilder(BuildComponent):
 
         for class_path, exports in self.classes.items():
             with error_context(
-                source=self.context.loader.source_path(class_path),
-                location=exports.declaration.location,
+                source=self.context.loader.source_path(class_path), location=exports.declaration.location
             ):
                 parent = self.context.parents[class_path]
 
@@ -424,9 +382,7 @@ class ClassBuilder(BuildComponent):
 
                 if any(
                     VariableModifier.LOCALIZED in variable.modifiers
-                    for _, declaration in self.context.references.iter_class_hierarchy(
-                        class_path, self.context.parents
-                    )
+                    for _, declaration in self.context.references.iter_class_hierarchy(class_path, self.context.parents)
                     for variable in declaration.variables
                 ):
                     flags |= ClassFlags.LOCALIZED
@@ -436,10 +392,7 @@ class ClassBuilder(BuildComponent):
 
                 for modifier in exports.declaration.modifiers:
                     modifier_name = modifier.name
-                    if (
-                        modifier_name in CLASS_EDITOR_MODIFIERS
-                        or modifier_name is ClassModifierName.IMPLEMENTS
-                    ):
+                    if modifier_name in CLASS_EDITOR_MODIFIERS or modifier_name is ClassModifierName.IMPLEMENTS:
                         continue
 
                     if modifier_name == ClassModifierName.NATIVE:
@@ -467,9 +420,7 @@ class ClassBuilder(BuildComponent):
 
                 payload = UClassPayload(
                     super_struct=parent_reference,
-                    within=self.references.class_object_reference(
-                        self.resolve_within_class(class_path)
-                    ),
+                    within=self.references.class_object_reference(self.resolve_within_class(class_path)),
                     default_object=exports.default_object.reference(),
                     class_flags=flags,
                     state_flags=StateFlags.AUTO,
@@ -477,27 +428,20 @@ class ClassBuilder(BuildComponent):
                     probe_mask=self._probe_mask(class_path),
                 )
 
-                interfaces = self._resolve_implemented_interfaces(
-                    class_path, exports.declaration.modifiers
-                )
+                interfaces = self._resolve_implemented_interfaces(class_path, exports.declaration.modifiers)
                 inherited_interfaces: dict[ReferencePath, ReferencePath] = {}
 
                 if interfaces:
                     for owner, declaration in self.context.references.iter_class_hierarchy(
                         parent, self.context.parents
                     ):
-                        for interface in self._resolve_implemented_interfaces(
-                            owner, declaration.modifiers
-                        ):
+                        for interface in self._resolve_implemented_interfaces(owner, declaration.modifiers):
                             inherited_interfaces.setdefault(interface, owner)
 
                 for interface in interfaces:
                     inherited_owner = inherited_interfaces.get(interface)
                     if inherited_owner is not None:
-                        msg = (
-                            f"{class_path}: Interface {interface} is already "
-                            f"implemented by {inherited_owner}"
-                        )
+                        msg = f"{class_path}: Interface {interface} is already implemented by {inherited_owner}"
                         raise CompilationError(msg)
                     self._validate_interface_methods(class_path, interface)
 
@@ -512,9 +456,7 @@ class ClassBuilder(BuildComponent):
         if parent is None:
             return ReferencePath()
 
-        for owner, declaration in self.context.references.iter_class_hierarchy(
-            parent, self.context.parents
-        ):
+        for owner, declaration in self.context.references.iter_class_hierarchy(parent, self.context.parents):
             for state in declaration.states:
                 if state.name != name:
                     continue
@@ -523,9 +465,7 @@ class ClassBuilder(BuildComponent):
                 if owner.get_outer().name == self.config.name:
                     return self.package.lookup_object_by_path(outer + state.name).reference()
 
-                return self.references.ensure_import(
-                    state.name, outer, *CORE_STATE_PATH.full_split()
-                )
+                return self.references.ensure_import(state.name, outer, *CORE_STATE_PATH.full_split())
 
         return ReferencePath()
 
@@ -543,14 +483,10 @@ class ClassBuilder(BuildComponent):
             state_class = self.references.class_object_reference(CORE_STATE_PATH)
 
             for state in reversed(exports.declaration.states):
-                with error_context(
-                    source=self.context.loader.source_path(class_path), location=state.location
-                ):
+                with error_context(source=self.context.loader.source_path(class_path), location=state.location):
                     if (
                         state.parent is not None
-                        or any(
-                            modifier is not StateModifier.SIMULATED for modifier in state.modifiers
-                        )
+                        or any(modifier is not StateModifier.SIMULATED for modifier in state.modifiers)
                         or state.editable
                         or state.ignores
                         or state.code_tokens
@@ -572,9 +508,7 @@ class ClassBuilder(BuildComponent):
                             next_field=class_payload.children,
                             super_struct=parent_reference,
                             state_flags=(
-                                StateFlags.SIMULATED
-                                if StateModifier.SIMULATED in state.modifiers
-                                else StateFlags.NONE
+                                StateFlags.SIMULATED if StateModifier.SIMULATED in state.modifiers else StateFlags.NONE
                             ),
                             probe_mask=self._probe_mask(class_path, state.name),
                         ),
@@ -594,20 +528,14 @@ class ClassBuilder(BuildComponent):
 
             for variable in reversed(exports.declaration.variables):
                 with error_context(source=source, location=variable.location):
-                    obj = self.properties.create_field(
-                        exports.class_object, variable, class_path, payload.children
-                    )
+                    obj = self.properties.create_field(exports.class_object, variable, class_path, payload.children)
                     payload.children = obj.reference()
 
     def _has_instanced_properties(self, class_path: ReferencePath) -> bool:
         """Check direct and inherited fields for instanced object references."""
-        for owner, declaration in self.context.references.iter_class_hierarchy(
-            class_path, self.context.parents
-        ):
+        for owner, declaration in self.context.references.iter_class_hierarchy(class_path, self.context.parents):
             for variable in declaration.variables:
-                if self.properties.type_has_instanced_objects(
-                    variable.type_ref, owner, variable.modifiers
-                ):
+                if self.properties.type_has_instanced_objects(variable.type_ref, owner, variable.modifiers):
                     return True
 
         return False
@@ -616,17 +544,12 @@ class ClassBuilder(BuildComponent):
         probe_bits = get_game().PROBE_BITS
         mask = 0
 
-        for _, declaration in self.context.references.iter_class_hierarchy(
-            class_path, self.context.parents
-        ):
+        for _, declaration in self.context.references.iter_class_hierarchy(class_path, self.context.parents):
             functions = (
                 declaration.functions
                 if state_name is None
                 else (
-                    function
-                    for state in declaration.states
-                    if state.name == state_name
-                    for function in state.functions
+                    function for state in declaration.states if state.name == state_name for function in state.functions
                 )
             )
 
