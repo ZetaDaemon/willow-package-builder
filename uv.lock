@@ -207,7 +207,7 @@ wheels = [
 
 [[package]]
 name = "willow-package-builder"
-version = "0.14"
+version = "0.15"
 source = { editable = "." }
 dependencies = [
     { name = "lzokay" },

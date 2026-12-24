@@ -2,9 +2,10 @@ import argparse
 from pathlib import Path
 from typing import Protocol, cast
 
-from willow_package_builder.build_settings import BuildSettings
+from willow_package_builder.build_settings import BuildSettings, select_build_settings
+from willow_package_builder.compiler.cache.reference_cache import cache_reference_packages
 from willow_package_builder.games import TargetGame, select_game
-from willow_package_builder.logging import WarningAction, WarningCode
+from willow_package_builder.logging import Logger, WarningAction, WarningCode
 
 from . import build_package
 
@@ -21,6 +22,7 @@ class BuildArguments(Protocol):
     log_objects: bool
     force: bool
     re_cache: bool
+    cache_only: bool
     allow_unknown_internal_references: bool
     compress: bool
 
@@ -83,6 +85,9 @@ def main() -> None:
     parser.add_argument(
         "--re-cache", action="store_true", help="Reparse class sources and regenerate declaration caches"
     )
+    parser.add_argument(
+        "--cache-only", action="store_true", help="Populate reference declaration caches without building packages"
+    )
     parser.add_argument("--log-objects", action="store_true", help="Log each top-level object as it is built")
     parser.add_argument(
         "--allow-unknown-internal-references",
@@ -102,22 +107,31 @@ def main() -> None:
     warning_actions.update(dict.fromkeys(args.ignore_warning, WarningAction.IGNORE))
     warning_actions.update(dict.fromkeys(args.error_warning, WarningAction.ERROR))
 
+    settings = BuildSettings(
+        debug=args.debug,
+        silent_console=args.silent_console,
+        log_objects=args.log_objects,
+        force=args.force,
+        re_cache=args.re_cache,
+        allow_unknown_internal_references=args.allow_unknown_internal_references,
+        compress=args.compress,
+    )
+
     with select_game(args.game):
-        build_package(
-            args.target,
-            args.output,
-            warning_actions=warning_actions,
-            reference_paths=tuple(args.reference_path),
-            settings=BuildSettings(
-                debug=args.debug,
-                silent_console=args.silent_console,
-                log_objects=args.log_objects,
-                force=args.force,
-                re_cache=args.re_cache,
-                allow_unknown_internal_references=args.allow_unknown_internal_references,
-                compress=args.compress,
-            ),
-        )
+        if args.cache_only:
+            directories = tuple(dict.fromkeys(path.resolve() for path in args.target))
+            logger = Logger(directories[0].parent / "willow-package-builder.log", warning_actions=warning_actions)
+
+            with select_build_settings(settings), logger.catch_errors_and_warnings():
+                cache_reference_packages(directories, reference_paths=tuple(args.reference_path))
+        else:
+            build_package(
+                args.target,
+                args.output,
+                warning_actions=warning_actions,
+                reference_paths=tuple(args.reference_path),
+                settings=settings,
+            )
 
 
 if __name__ == "__main__":

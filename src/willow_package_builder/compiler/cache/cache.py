@@ -2,6 +2,7 @@ import contextlib
 import pickle
 from dataclasses import KW_ONLY, dataclass
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -12,13 +13,15 @@ from willow_package_builder.compiler.syntax.parser import DeclarationParser
 from willow_package_builder.logging import error_context, info
 from willow_package_builder.package_config import CLASSES_DIRECTORY_NAME
 
+from ._portable_pickle import CachePickler, CacheUnpickler
+
 if TYPE_CHECKING:
     from willow_package_builder.compiler.semantics.reference_database import ReferenceDatabase
     from willow_package_builder.package_config import PackageConfig
     from willow_package_builder.upackage import FName
 
 
-CLASS_CACHE_SCHEMA_VERSION = 25
+CLASS_CACHE_SCHEMA_VERSION = 27
 DECLARATION_PARSER_VERSION = 23
 
 
@@ -38,15 +41,19 @@ class CachedClass:
     dependencies: tuple[tuple[Path, str], ...]
 
 
-def write_cached_class(path: Path, cached: CachedClass) -> None:
+def write_cached_class(path: Path, cached: CachedClass, *, root: Path) -> None:
+    """Write a declaration cache with paths relative to its source package."""
+    buffer = BytesIO()
+    CachePickler(buffer, root=root).dump(cached)
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = pickle.dumps(cached, protocol=pickle.HIGHEST_PROTOCOL)
-    path.write_bytes(data)
+    path.write_bytes(buffer.getvalue())
 
 
-def read_cached_class(path: Path) -> CachedClass:
+def read_cached_class(path: Path, *, root: Path) -> CachedClass:
+    """Load a declaration cache using the current source package directory."""
     with path.open("rb") as file:
-        cached = pickle.load(file)  # noqa: S301
+        cached = CacheUnpickler(file, root=root).load()
 
     if not isinstance(cached, CachedClass):
         msg = f"Cache does not contain a CachedClass: {path}"
@@ -79,7 +86,7 @@ def load_or_parse_class(config: PackageConfig, source_path: Path, references: Re
         with contextlib.suppress(
             OSError, ValueError, TypeError, KeyError, AttributeError, EOFError, ImportError, pickle.UnpicklingError
         ):
-            cached = read_cached_class(cache_path)
+            cached = read_cached_class(cache_path, root=config.directory)
 
     if (
         cached is not None
@@ -114,5 +121,5 @@ def load_or_parse_class(config: PackageConfig, source_path: Path, references: Re
         dependencies=tokenized.dependencies,
     )
 
-    write_cached_class(cache_path, cached)
+    write_cached_class(cache_path, cached, root=config.directory)
     return cached

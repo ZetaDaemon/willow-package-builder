@@ -2,6 +2,7 @@ from .context import error_context
 from .diagnostics import (
     CompilationError,
     ConfigError,
+    ErrorContextFrame,
     ObjectDefinitionError,
     PackageBuilderError,
     SourceLocation,
@@ -16,6 +17,7 @@ from .logger import Logger, info, warn
 __all__ = [
     "CompilationError",
     "ConfigError",
+    "ErrorContextFrame",
     "Logger",
     "ObjectDefinitionError",
     "PackageBuilderError",

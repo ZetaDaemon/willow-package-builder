@@ -6,13 +6,9 @@ from willow_package_builder.compiler.syntax.modifiers import ClassModifierName, 
 from willow_package_builder.upackage import FName, ReferencePath
 
 if TYPE_CHECKING:
-    from willow_package_builder.compiler.syntax.modifiers import (
-        ParameterModifier,
-        StructModifier,
-        VariableModifier,
-    )
+    from willow_package_builder.compiler.syntax.modifiers import ParameterModifier, StructModifier, VariableModifier
     from willow_package_builder.compiler.syntax.punctuation import Operator
-    from willow_package_builder.logging import SourceLocation
+    from willow_package_builder.logging import CompilationError, SourceLocation
     from willow_package_builder.properties.values import Value
 
     from .lexer import Token
@@ -130,7 +126,7 @@ class StructDeclaration(SourcedDeclaration):
     parsed_defaults: dict[FName, object] = field(default_factory=dict)
     defaults: dict[FName, Value] = field(default_factory=dict)
 
-    default_parse_error: str | None = None
+    default_parse_error: CompilationError | None = None
 
 
 @dataclass
@@ -178,7 +174,7 @@ class ClassDeclaration(SourcedDeclaration):
     reference_default_objects: list[DefaultObjectDeclaration] = field(default_factory=list)
     defaults: dict[FName, Value] = field(default_factory=dict)
 
-    default_parse_error: str | None = None
+    default_parse_error: CompilationError | None = None
 
     @property
     def is_abstract(self) -> bool:

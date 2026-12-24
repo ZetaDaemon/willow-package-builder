@@ -464,6 +464,20 @@ both flags to reconstruct packages and regenerate those caches:
 willow-package-builder bl2 "path/to/MyPackage" --force --re-cache
 ```
 
+Populate reference declaration caches without building UPKs:
+
+```sh
+willow-package-builder bl2 path/to/References/WillowGame \
+  --reference-path path/to/References --cache-only
+```
+
+Selected packages and their dependencies are treated as references.
+Add `--re-cache` to regenerate existing caches.
+
+Declaration caches can accompany the reference sources between checkouts.
+Preserve the relative package layout and use compatible WPB and Python
+versions when producing and consuming them.
+
 Caches are build artifacts and do not need to be distributed with the mod.
 
 ## Logs and warnings

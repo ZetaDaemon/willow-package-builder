@@ -659,7 +659,11 @@ class DeclarationParser(DeclarationSyntaxParser):
             declaration.parsed_defaults = {}
             if isinstance(declaration, ClassDeclaration):
                 declaration.default_objects = []
-            declaration.default_parse_error = str(error)
+
+            msg = error.args[0]
+            declaration.default_parse_error = CompilationError(
+                msg, location=error.location, context=error.context, frames=error.frames
+            )
         else:
             declaration.parsed_defaults = parsed
             if isinstance(declaration, ClassDeclaration):

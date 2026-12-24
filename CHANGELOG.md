@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.15]
+
+### Additions
+
+- Add `--cache-only` to populate reference declaration caches without
+  constructing packages or compiling function bodies.
+- Support multiple targets and dependency traversal during cache-only runs.
+
+### Changes
+
+- Store declaration-cache source paths relative to their package directory,
+  allowing caches to move between checkouts with the same relative layout.
+- Preserve structured diagnostics so cached error locations relocate correctly.
+- Invalidate older declaration caches for the portable cache format.
+
 ## [0.14]
 
 ### Additions
